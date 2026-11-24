@@ -375,10 +375,11 @@ ${data.compileError}`, '#ef4444');
     }
 
     function renderEditor() {
-      document.getElementById('current-file-label').textContent = currentFile ? `projects/${activeProject}/src/${currentFile}` : '-';
+      document.getElementById('current-file-label').textContent = currentFile
+        ? `projects/${activeProject}/src/${currentFile}`
+        : '-';
       const active = files.find(f => f.name === currentFile);
       document.getElementById('editor').value = active ? active.content : '';
-      renderVisualEditor(active);
     }
 
     function saveCurrentToMemory() {
@@ -475,8 +476,8 @@ ${data.compileError}`, '#ef4444');
         await loadFiles();
         logMsg('[OK] ' + data.log, '#22c55e');
       } else {
-        logMsg('[ОШИБКА КОМПИЛЯЦИИ]
-' + data.error, '#ef4444');
+        logMsg('[ОШИБКА КОМПИЛЯЦИИ]'
+ + data.error, '#ef4444');
       }
     }
 

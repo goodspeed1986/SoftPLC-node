@@ -1,20 +1,20 @@
 const fs = require('fs');
 
 const TYPE_MAP = {
-    BOOL:  { cType: 'uint8_t',  size: 1, align: 1, read: 'getUint8',    write: 'setUint8',    isBool: true },
-    BYTE:  { cType: 'uint8_t',  size: 1, align: 1, read: 'getUint8',    write: 'setUint8' },
-    SINT:  { cType: 'int8_t',   size: 1, align: 1, read: 'getInt8',     write: 'setInt8' },
-    USINT: { cType: 'uint8_t',  size: 1, align: 1, read: 'getUint8',    write: 'setUint8' },
-    INT:   { cType: 'int16_t',  size: 2, align: 2, read: 'getInt16',    write: 'setInt16' },
-    UINT:  { cType: 'uint16_t', size: 2, align: 2, read: 'getUint16',   write: 'setUint16' },
-    WORD:  { cType: 'uint16_t', size: 2, align: 2, read: 'getUint16',   write: 'setUint16' },
-    DINT:  { cType: 'int32_t',  size: 4, align: 4, read: 'getInt32',    write: 'setInt32' },
-    UDINT: { cType: 'uint32_t', size: 4, align: 4, read: 'getUint32',   write: 'setUint32' },
-    DWORD: { cType: 'uint32_t', size: 4, align: 4, read: 'getUint32',   write: 'setUint32' },
-    REAL:  { cType: 'float',    size: 4, align: 4, read: 'getFloat32',  write: 'setFloat32' },
-    LINT:  { cType: 'int64_t',  size: 8, align: 8, read: 'getBigInt64', write: 'setBigInt64' },
-    ULINT: { cType: 'uint64_t', size: 8, align: 8, read: 'getBigUint64',write: 'setBigUint64' },
-    LREAL: { cType: 'double',   size: 8, align: 8, read: 'getFloat64',  write: 'setFloat64' },
+    BOOL: { cType: 'uint8_t', size: 1, align: 1, read: 'getUint8', write: 'setUint8', isBool: true },
+    BYTE: { cType: 'uint8_t', size: 1, align: 1, read: 'getUint8', write: 'setUint8' },
+    SINT: { cType: 'int8_t', size: 1, align: 1, read: 'getInt8', write: 'setInt8' },
+    USINT: { cType: 'uint8_t', size: 1, align: 1, read: 'getUint8', write: 'setUint8' },
+    INT: { cType: 'int16_t', size: 2, align: 2, read: 'getInt16', write: 'setInt16' },
+    UINT: { cType: 'uint16_t', size: 2, align: 2, read: 'getUint16', write: 'setUint16' },
+    WORD: { cType: 'uint16_t', size: 2, align: 2, read: 'getUint16', write: 'setUint16' },
+    DINT: { cType: 'int32_t', size: 4, align: 4, read: 'getInt32', write: 'setInt32' },
+    UDINT: { cType: 'uint32_t', size: 4, align: 4, read: 'getUint32', write: 'setUint32' },
+    DWORD: { cType: 'uint32_t', size: 4, align: 4, read: 'getUint32', write: 'setUint32' },
+    REAL: { cType: 'float', size: 4, align: 4, read: 'getFloat32', write: 'setFloat32' },
+    LINT: { cType: 'int64_t', size: 8, align: 8, read: 'getBigInt64', write: 'setBigInt64' },
+    ULINT: { cType: 'uint64_t', size: 8, align: 8, read: 'getBigUint64', write: 'setBigUint64' },
+    LREAL: { cType: 'double', size: 8, align: 8, read: 'getFloat64', write: 'setFloat64' },
 };
 
 function toCVariableExpr(iecPath) {
@@ -42,7 +42,7 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set()) {
         if (cols.length < 5) continue;
 
         const fullPath = cols[1].trim();
-        const iecType  = cols[2].trim().toUpperCase();
+        const iecType = cols[2].trim().toUpperCase();
         const varClass = cols[4].trim().toUpperCase();
         const parts = fullPath.split('.');
 
@@ -113,7 +113,9 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set()) {
     return { inputs, outputs, structFields, externStructs, totalSize, signature };
 }
 
-function generateCRuntime(meta, outputCPath) {
+function generateCRuntime(meta, outputCPath, options = {}) {
+    const configHeader = options.configHeader || 'STD_CONF.h';
+
     const externDecls = Array.from(meta.externStructs.entries())
         .map(([instName, typeName]) => `extern ${typeName} ${instName};`)
         .join('\n');
@@ -136,12 +138,31 @@ function generateCRuntime(meta, outputCPath) {
 #include <string.h>
 #include "iec_std_lib.h"
 #include "POUS.h"
-#include "Config0.h"
+
+#if defined(__has_include)
+    #if __has_include("Config0.h")
+        #include "Config0.h"
+    #elif defined(PLC_CONFIG_HEADER)
+        #include PLC_CONFIG_HEADER
+    #else
+        #include "${configHeader}"
+    #endif
+#elif defined(PLC_CONFIG_HEADER)
+    #include PLC_CONFIG_HEADER
+#else
+    #include "${configHeader}"
+#endif
 
 #ifdef _WIN32
     #define WIN32_LEAN_AND_MEAN
     #include <windows.h>
     #define EXPORT __declspec(dllexport)
+#elif defined(__APPLE__)
+    #include <pthread.h>
+    #include <time.h>
+    #include <unistd.h>
+    #include <mach/mach_time.h>
+    #define EXPORT __attribute__((visibility("default")))
 #else
     #define _GNU_SOURCE
     #include <pthread.h>
@@ -187,18 +208,26 @@ static unsigned long current_tick = 0;
 #endif
 
 static inline int32_t atomic_load_acq(volatile int32_t* ptr) {
-    return __atomic_load_n(ptr, __ATOMIC_ACQUIRE);
+    int32_t val = *ptr;
+    __asm__ volatile("" ::: "memory");
+    return val;
 }
 static inline int32_t atomic_add_rel(volatile int32_t* ptr, int32_t val) {
-    return __atomic_fetch_add(ptr, val, __ATOMIC_RELEASE);
+    __asm__ volatile("" ::: "memory");
+    int32_t prev = *ptr;
+    *ptr = prev + val;
+    __asm__ volatile("" ::: "memory");
+    return prev;
 }
 static inline void memory_barrier(void) {
-    __sync_synchronize();
+    __asm__ volatile("" ::: "memory");
 }
 
 static inline void wake_js_listener(void) {
 #ifdef _WIN32
     if (win_wake_event) SetEvent(win_wake_event);
+#elif defined(__APPLE__)
+    (void)0;
 #else
     syscall(SYS_futex, (int*)&shm->out_seq, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
 #endif
@@ -211,6 +240,11 @@ static inline uint64_t get_monotonic_ns(void) {
     LARGE_INTEGER count;
     QueryPerformanceCounter(&count);
     return (uint64_t)((count.QuadPart * 1000000000ULL) / freq.QuadPart);
+#elif defined(__APPLE__)
+    static mach_timebase_info_data_t timebase = {0, 0};
+    if (timebase.denom == 0) mach_timebase_info(&timebase);
+    uint64_t ticks = mach_absolute_time();
+    return (ticks * timebase.numer) / timebase.denom;
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -305,6 +339,15 @@ static void run_plc_cycle_loop(void) {
             if (sleep_ms > 0) Sleep(sleep_ms);
             while (get_monotonic_ns() < next_tick_ns) {}
         }
+#elif defined(__APPLE__)
+        uint64_t current = get_monotonic_ns();
+        if (next_tick_ns > current) {
+            uint64_t diff_ns = next_tick_ns - current;
+            struct timespec req;
+            req.tv_sec = (time_t)(diff_ns / 1000000000ULL);
+            req.tv_nsec = (long)(diff_ns % 1000000000ULL);
+            nanosleep(&req, NULL);
+        }
 #else
         struct timespec ts;
         ts.tv_sec  = (time_t)(next_tick_ns / 1000000000ULL);
@@ -388,12 +431,14 @@ EXPORT void plc_stop(void) {
 
 function createMemoryBridge(meta) {
     const sab = new SharedArrayBuffer(meta.totalSize);
+    const sharedBuf = Buffer.from(sab);
     const ctrlView = new Int32Array(sab);
     const uintView = new Uint32Array(sab);
     const dataView = new DataView(sab);
 
     return {
         sab,
+        sharedBuf,
         ctrlView,
         writeInputs(valuesObj) {
             Atomics.add(ctrlView, 1, 1);

@@ -128,6 +128,7 @@ class SoftPlcEngine {
         this._buildVersion++;
         const bundlePath = path.join(this.workDir, 'bundle.st');
         const cRuntimePath = path.join(this.workDir, 'plc_runtime.c');
+        const globalsCPath = path.join(this.workDir, 'plc_globals.c');
         const ext = process.platform === 'win32' ? 'dll' : 'so';
         const outLibPath = path.join(this.workDir, `plc_logic_v${this._buildVersion}.${ext}`);
 
@@ -144,6 +145,7 @@ class SoftPlcEngine {
             );
         }
 
+        this._cleanCurrentProjectBuildDir();
         const bundleInfo = bundleStProject(projectDir, bundlePath);
 
         try {
@@ -159,6 +161,12 @@ class SoftPlcEngine {
         const csvPath = path.join(this.workDir, 'VARIABLES.csv');
         const meta = parseVariablesCsv(csvPath, bundleInfo.retainVarNames);
         generateCRuntime(meta, cRuntimePath);
+
+        fs.writeFileSync(
+            globalsCPath,
+            '#include "iec_std_lib.h"\nIEC_TIME __CURRENT_TIME = {0, 0};\n',
+            'utf-8'
+        );
 
         // TinyCC: -B указывает на tcc_runtime (stddef.h, libtcc1.a)
         const tccArgs = [];
@@ -181,8 +189,9 @@ class SoftPlcEngine {
             `-I${this.matiecLib}`,
             `-I${this.workDir}`,
             cRuntimePath,
-            path.join(this.workDir, 'Config0.c'),
-            path.join(this.workDir, 'Res0.c'),
+            globalsCPath,
+            path.join(this.workDir, 'STD_CONF.c'),
+            path.join(this.workDir, 'STD_RESSOURCE.c'),
             ...(process.platform === 'win32' ? [] : ['-lpthread']),
             '-o', outLibPath
         );
@@ -212,6 +221,17 @@ class SoftPlcEngine {
         };
     }
 
+    _cleanCurrentProjectBuildDir() {
+        if (!fs.existsSync(this.workDir)) {
+            fs.mkdirSync(this.workDir, { recursive: true });
+            return;
+        }
+
+        for (const entry of fs.readdirSync(this.workDir, { withFileTypes: true })) {
+            fs.rmSync(path.join(this.workDir, entry.name), { recursive: true, force: true });
+        }
+    }
+
     /**
      * Холодный старт ПЛК с автоматическим восстановлением RETAIN-переменных с диска
      */
@@ -230,7 +250,7 @@ class SoftPlcEngine {
             console.log('[Retain] Восстановлены энергонезависимые переменные:', savedRetain);
         }
 
-        this.fns.plc_start(this.bridge.sab, 0);
+        this.fns.plc_start(Buffer.from(this.bridge.sab), 0);
         this.isRunning = true;
 
         this.retainManager.startAutoSave(() => this.bridge.readRetainSnapshot());
@@ -262,7 +282,7 @@ class SoftPlcEngine {
             this.lib = newLib;
             this.fns = newFns;
             this.meta = newMeta;
-            this.fns.plc_start(this.bridge.sab, savedTick);
+            this.fns.plc_start(Buffer.from(this.bridge.sab), savedTick);
 
             return { mode: 'hot_swap_zero_downtime', tick: savedTick };
         } else {

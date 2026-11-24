@@ -1,3 +1,3 @@
 TYPE
-    E_MachineState : (IDLE := 0, RUNNING := 1, FAULT := 2);
+    E_MachineState : (IDLE , RUNNING , FAULT );
 END_TYPE

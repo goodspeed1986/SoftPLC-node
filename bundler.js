@@ -234,84 +234,34 @@ function transpileFbdOrLdToSt(lang, pouType, pouName, retType, model) {
 
 function wrapIntoPou(pouType, pouName, retType, spec) {
     const upper = String(pouType || 'PROGRAM').toUpperCase();
-    const inBlock = spec.varInputs.length ? `    VAR_INPUT
-${spec.varInputs.join('
-')}
-    END_VAR
-` : '';
-    const outBlock = spec.varOutputs.length ? `    VAR_OUTPUT
-${spec.varOutputs.join('
-')}
-    END_VAR
-` : '';
-    const locBlock = spec.varLocals.length ? `    VAR
-${spec.varLocals.join('
-')}
-    END_VAR
-` : '';
+    const inBlock = spec.varInputs.length
+        ? `    VAR_INPUT\n${spec.varInputs.join('\n')}\n    END_VAR\n`
+        : '';
+    const outBlock = spec.varOutputs.length
+        ? `    VAR_OUTPUT\n${spec.varOutputs.join('\n')}\n    END_VAR\n`
+        : '';
+    const locBlock = spec.varLocals.length
+        ? `    VAR\n${spec.varLocals.join('\n')}\n    END_VAR\n`
+        : '';
 
     if (upper === 'FUNCTION' || upper === 'FUN') {
         const rType = (retType || 'REAL').toUpperCase();
-        return `FUNCTION ${pouName} : ${rType}
-    VAR_INPUT
-        InVal : ${rType};
-    END_VAR
-${spec.body}
-    ${pouName} := InVal;
-END_FUNCTION
-`;
+        return `FUNCTION ${pouName} : ${rType}\n`
+            + `    VAR_INPUT\n`
+            + `        InVal : ${rType};\n`
+            + `    END_VAR\n`
+            + `${spec.body}\n`
+            + `    ${pouName} := InVal;\n`
+            + `END_FUNCTION\n`;
     }
     if (upper === 'FUNCTION_BLOCK' || upper === 'FB') {
-        return `FUNCTION_BLOCK ${pouName}
-${inBlock}${outBlock}${locBlock}${spec.body}
-END_FUNCTION_BLOCK
-`;
+        return `FUNCTION_BLOCK ${pouName}\n`
+            + `${inBlock}${outBlock}${locBlock}${spec.body}\n`
+            + `END_FUNCTION_BLOCK\n`;
     }
-    return `PROGRAM ${pouName}
-${inBlock}${outBlock}${locBlock}${spec.body}
-END_PROGRAM
-`;
-}
-
-/**
- * Определяет язык файла/блока (ST, SFC, FBD, IL, LD) и транспилирует не-ST языки в чистый ST.
- */
-function parseAndTranspileSource(content, fileName) {
-    const trimmed = content.trim();
-
-    // Поддержка JSON-моделей SFC / FBD / LD (в т.ч. с маркерами // @LANG:SFC и т.п.)
-    const langHeaderMatch = trimmed.match(/^\/\/\s*@LANG\s*:\s*(ST|SFC|FBD|IL|LD)\b/i);
-    const declaredLang = langHeaderMatch ? langHeaderMatch[1].toUpperCase() : null;
-
-    if (declaredLang === 'SFC' || declaredLang === 'FBD' || declaredLang === 'LD') {
-        const jsonStart = trimmed.indexOf('{');
-        const jsonEnd = trimmed.lastIndexOf('}');
-        if (jsonStart !== -1 && jsonEnd !== -1) {
-            const parsed = JSON.parse(trimmed.slice(jsonStart, jsonEnd + 1));
-            const pouType = parsed.pouType || 'PROGRAM';
-            const pouName = parsed.pouName || fileName.replace(/\.st$/i, '');
-            const retType = parsed.returnType || 'REAL';
-
-            const stCode = declaredLang === 'SFC'
-                ? transpileSfcToSt(pouType, pouName, retType, parsed)
-                : transpileFbdOrLdToSt(declaredLang, pouType, pouName, retType, parsed);
-
-            return { lang: declaredLang, stCode, model: parsed };
-        }
-    }
-
-    if (declaredLang === 'IL') {
-        const ilMatch = trimmed.match(/^(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+([a-zA-Z0-9_]+)(?:\s*:\s*([a-zA-Z0-9_]+))?\s*\r?\n([\s\S]*?)\r?\nEND_(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)/i);
-        if (ilMatch) {
-            const pouType = trimmed.toUpperCase().startsWith('FUNCTION_BLOCK')
-                ? 'FUNCTION_BLOCK'
-                : (trimmed.toUpperCase().startsWith('FUNCTION') ? 'FUNCTION' : 'PROGRAM');
-            const stCode = transpileIlToSt(pouType, ilMatch[1], ilMatch[2] || 'REAL', ilMatch[3]);
-            return { lang: 'IL', stCode, model: null };
-        }
-    }
-
-    return { lang: 'ST', stCode: content, model: null };
+    return `PROGRAM ${pouName}\n`
+        + `${inBlock}${outBlock}${locBlock}${spec.body}\n`
+        + `END_PROGRAM\n`;
 }
 
 /**
@@ -339,13 +289,13 @@ function bundleStProject(projectDir, outputBundlePath) {
 
     const getPriority = (code) => {
         const upper = code.toUpperCase();
-        if (/\bTYPE\b/.test(upper)) return 1;
-        if (/\bFUNCTION\b(?!_BLOCK)/.test(upper)) return 2;
-        if (/\bFUNCTION_BLOCK\b/.test(upper)) return 3;
+        if (/\bCONFIGURATION\b/.test(upper)) return 10;   // сначала самое позднее
         if (/\bPROGRAM\b/.test(upper)) return 4;
-        if (/\bCONFIGURATION\b/.test(upper)) return 5;
+        if (/\bFUNCTION_BLOCK\b/.test(upper)) return 3;
+        if (/\bFUNCTION\b(?!_BLOCK)/.test(upper)) return 2;
+        if (/\bTYPE\b/.test(upper)) return 1;
         return 3;
-    };
+};
 
     const parsedFiles = stFiles.map((filePath) => {
         const rawContent = fs.readFileSync(filePath, 'utf-8');
@@ -368,9 +318,6 @@ function bundleStProject(projectDir, outputBundlePath) {
     let currentBundleLine = 1;
 
     for (const file of parsedFiles) {
-        bundleLines.push(`#line 1 "${file.relPath}"`);
-        currentBundleLine++;
-
         const lines = file.content.split(/\r?\n/);
         lineMap.push({
             startLine: currentBundleLine,
@@ -406,6 +353,47 @@ function formatCompilerErrors(stderrText, lineMap) {
         }
         return match;
     });
+}
+
+/**
+ * Определяет язык файла/блока (ST, SFC, FBD, IL, LD) и транспилирует не-ST языки в чистый ST.
+ */
+function parseAndTranspileSource(content, fileName) {
+    const trimmed = String(content || '').trim();
+
+    // Поддержка JSON-моделей SFC / FBD / LD (в т.ч. с маркерами // @LANG:SFC и т.п.)
+    const langHeaderMatch = trimmed.match(/^\/\/\s*@LANG\s*:\s*(ST|SFC|FBD|IL|LD)\b/i);
+    const declaredLang = langHeaderMatch ? langHeaderMatch[1].toUpperCase() : null;
+
+    if (declaredLang === 'SFC' || declaredLang === 'FBD' || declaredLang === 'LD') {
+        const jsonStart = trimmed.indexOf('{');
+        const jsonEnd = trimmed.lastIndexOf('}');
+        if (jsonStart !== -1 && jsonEnd !== -1) {
+            const parsed = JSON.parse(trimmed.slice(jsonStart, jsonEnd + 1));
+            const pouType = parsed.pouType || 'PROGRAM';
+            const pouName = parsed.pouName || String(fileName || 'Main').replace(/\.st$/i, '');
+            const retType = parsed.returnType || 'REAL';
+
+            const stCode = declaredLang === 'SFC'
+                ? transpileSfcToSt(pouType, pouName, retType, parsed)
+                : transpileFbdOrLdToSt(declaredLang, pouType, pouName, retType, parsed);
+
+            return { lang: declaredLang, stCode, model: parsed };
+        }
+    }
+
+    if (declaredLang === 'IL') {
+        const ilMatch = trimmed.match(/^(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+([a-zA-Z0-9_]+)(?:\s*:\s*([a-zA-Z0-9_]+))?\s*\r?\n([\s\S]*?)\r?\nEND_(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)/i);
+        if (ilMatch) {
+            const pouType = trimmed.toUpperCase().startsWith('FUNCTION_BLOCK')
+                ? 'FUNCTION_BLOCK'
+                : (trimmed.toUpperCase().startsWith('FUNCTION') ? 'FUNCTION' : 'PROGRAM');
+            const stCode = transpileIlToSt(pouType, ilMatch[1], ilMatch[2] || 'REAL', ilMatch[3]);
+            return { lang: 'IL', stCode, model: null };
+        }
+    }
+
+    return { lang: 'ST', stCode: content, model: null };
 }
 
 module.exports = {

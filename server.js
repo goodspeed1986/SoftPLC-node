@@ -6,7 +6,7 @@ const AdmZip = require('adm-zip');
 const { SoftPlcEngine } = require('./index');
 const { ModbusFieldBus } = require('./modbus');
 
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 3002 ;
 const PROJECTS_DIR = path.join(__dirname, 'projects');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
@@ -240,6 +240,7 @@ function switchProject(projectName, autoStart = true) {
     activeProject = safe;
 
     const { RetainManager } = require('./retain');
+    engine.workDir = getProjectBuildDir(activeProject);
     engine.retainManager = new RetainManager(
         path.join(PROJECTS_DIR, activeProject, 'plc_retain.ret'),
         { autosaveIntervalMs: 5000 }
@@ -576,6 +577,12 @@ setInterval(() => {
         if (client.readyState === 1) client.send(packet);
     }
 }, 50);
+
+function getProjectBuildDir(projectName) {
+    const safe = sanitizeProjectName(projectName);
+    if (!safe) throw new Error('Некорректное имя проекта');
+    return path.join(__dirname, 'build', safe);
+}
 
 (async () => {
     try {

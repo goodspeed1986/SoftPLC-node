@@ -1,304 +1,426 @@
-#!/usr/bin/env bash
-set -euo pipefail
 
+#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    if command -v brew >/dev/null 2>&1; then
+        BISON_PREFIX="$(brew --prefix bison)"
+        BISON_BIN="$BISON_PREFIX/bin/bison"
+
+        if [[ -x "$BISON_BIN" ]]; then
+            export PATH="$BISON_PREFIX/bin:$PATH"
+            export BISON="$BISON_BIN"
+            export YACC="$BISON_BIN -y"
+        else
+            echo "[FATAL] Homebrew Bison not found: $BISON_BIN" >&2
+            exit 1
+        fi
+    else
+        echo "[FATAL] Homebrew is not installed or not in PATH" >&2
+        exit 1
+    fi
+
+    hash -r
+
+    echo "[INFO] Bison: $(command -v bison)"
+    bison --version | head -n 1
+fi
+trap 'rc=$?; echo "[FATAL] Error at line ${LINENO}: ${BASH_COMMAND} (exit=${rc})" >&2' ERR
 # ==============================================================================
-# SoftPLC toolchain builder: MatIEC (iec2c) + TinyCC (tcc)
+# SoftPLC Toolchain Builder
 #
-# Targets:
-#   linux-x64    — x86_64 GNU/Linux
-#   linux-arm64  — aarch64 GNU/Linux (Pi 4/5, Orange Pi, …)
-#   linux-arm    — armv7l GNU/Linux (industrial ARMv7)
-#   macos-arm64  — Apple Silicon (M1/M2/M3/M4)
-#   macos-x64    — Intel macOS
-#   win32-x64    — Windows x64 (MinGW-w64 cross from Linux, or native via .ps1)
+# Компиляторы:
+#   - MatIEC (iec2c)
+#   - TinyCC (tcc)
 #
-# Usage:
-#   ./build_toolchain.sh                  # all default targets for this host
-#   ./build_toolchain.sh linux-x64
-#   ./build_toolchain.sh linux-x64 linux-arm64
-#   OUT_DIR=./bin WORK_DIR=./_build ./build_toolchain.sh linux-x64
+# Целевые платформы:
+#   - linux-x64     x86_64 GNU/Linux
+#   - linux-arm64   aarch64 GNU/Linux
+#   - linux-arm     ARMv7 GNU/Linux (hard-float)
+#   - win32-x64     x86_64 Windows (MinGW-w64)
+#   - macos-arm64   Apple Silicon (M1/M2/M3/M4)
+#
+# Использование:
+#   ./build_toolchain.sh
+#   ./build_toolchain.sh linux-x64 macos-arm64
+#
+# Для macos-arm64 необходим Mac с Apple Silicon.
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Allow CI to override work/out dirs (e.g. under repo root)
-WORK_DIR="${WORK_DIR:-${SCRIPT_DIR}/_build_work}"
-OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/bin}"
+WORK_DIR="${SCRIPT_DIR}/_build_work"
+OUT_DIR="${SCRIPT_DIR}/bin"
 
-MATIEC_REPO="${MATIEC_REPO:-https://github.com/sm1820/matiec.git}"
-TINYCC_REPO="${TINYCC_REPO:-https://repo.or.cz/tinycc.git}"
-# Optional pinned refs (empty = default branch / depth-1 tip)
-MATIEC_REF="${MATIEC_REF:-}"
-TINYCC_REF="${TINYCC_REF:-}"
+MATIEC_REPO="https://github.com/sm1820/matiec.git"
+TINYCC_REPO="https://repo.or.cz/tinycc.git"
 
-HOST_OS="$(uname -s)"
-HOST_ARCH="$(uname -m)"
-NPROC="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+# Версии исходников фиксируются коммитами для воспроизводимости.
+# При необходимости укажи конкретные SHA.
+MATIEC_COMMIT="${MATIEC_COMMIT:-}"
+TINYCC_COMMIT="${TINYCC_COMMIT:-}"
 
-if [ "$#" -eq 0 ]; then
-    case "${HOST_OS}" in
-        Linux)
-            case "${HOST_ARCH}" in
-                x86_64)  TARGETS=("linux-x64") ;;
-                aarch64|arm64) TARGETS=("linux-arm64") ;;
-                armv7l|arm) TARGETS=("linux-arm") ;;
-                *) TARGETS=("linux-x64") ;;
-            esac
-            ;;
-        Darwin)
-            case "${HOST_ARCH}" in
-                arm64) TARGETS=("macos-arm64") ;;
-                x86_64) TARGETS=("macos-x64") ;;
-                *) TARGETS=("macos-arm64") ;;
-            esac
-            ;;
-        MINGW*|MSYS*|CYGWIN*)
-            TARGETS=("win32-x64")
-            ;;
-        *)
-            TARGETS=("linux-x64")
-            ;;
-    esac
-else
+# Целевые платформы
+if [ "$#" -gt 0 ]; then
     TARGETS=("$@")
+else
+    TARGETS=(
+        "linux-x64"
+        "linux-arm64"
+        "linux-arm"
+        "win32-x64"
+        "macos-arm64"
+    )
 fi
 
-echo "============================================================"
-echo " SoftPLC toolchain (iec2c + tcc)"
-echo " Host: ${HOST_OS}/${HOST_ARCH}"
-echo " Targets: ${TARGETS[*]}"
-echo " WORK_DIR=${WORK_DIR}"
-echo " OUT_DIR=${OUT_DIR}"
-echo "============================================================"
+# ==============================================================================
+# Вспомогательные функции
+# ==============================================================================
+
+log() {
+    echo "[$(date '+%H:%M:%S')] $*"
+}
+
+die() {
+    echo "[ОШИБКА] $*" >&2
+    exit 1
+}
+
+get_jobs() {
+    if command -v nproc >/dev/null 2>&1; then
+        nproc
+    elif command -v sysctl >/dev/null 2>&1; then
+        sysctl -n hw.ncpu
+    else
+        echo 2
+    fi
+}
+
+# ==============================================================================
+# Проверка целевых платформ
+# ==============================================================================
+
+validate_targets() {
+    local target
+
+    for target in "${TARGETS[@]}"; do
+        case "$target" in
+            linux-x64|linux-arm64|linux-arm|win32-x64|macos-arm64)
+                ;;
+            *)
+                die "Неизвестная платформа: ${target}"
+                ;;
+        esac
+    done
+}
+
+# ==============================================================================
+# Проверка базовых зависимостей
+# ==============================================================================
 
 check_deps() {
     local missing=()
-    for cmd in git make flex bison; do
-        if ! command -v "$cmd" >/dev/null 2>&1; then
-            missing+=("$cmd")
-        fi
-    done
-    # autoconf/automake needed for MatIEC
-    for cmd in autoconf automake; do
-        if ! command -v "$cmd" >/dev/null 2>&1; then
-            missing+=("$cmd")
-        fi
-    done
-    if ! command -v g++ >/dev/null 2>&1 && ! command -v c++ >/dev/null 2>&1; then
-        missing+=("g++/c++")
-    fi
-    if ! command -v gcc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then
-        missing+=("gcc/clang")
+
+    local required=(
+        git
+        make
+        autoconf
+        automake
+        autoreconf
+        flex
+        bison
+        gcc
+        g++
+        strip
+    )
+
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        required+=(
+            clang
+            clang++
+            xcrun
+        )
     fi
 
-    if [ ${#missing[@]} -ne 0 ]; then
-        echo "[ERROR] Missing tools: ${missing[*]}"
-        if [ "${HOST_OS}" = "Darwin" ]; then
-            echo "  brew install git make autoconf automake flex bison"
-        else
-            echo "  sudo apt install -y build-essential git autoconf automake flex bison"
-            echo "  # cross: gcc-aarch64-linux-gnu g++-aarch64-linux-gnu"
-            echo "  #         gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf mingw-w64"
+    for cmd in "${required[@]}"; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            missing+=("$cmd")
         fi
+    done
+
+    if [ "${#missing[@]}" -ne 0 ]; then
+        echo "[ОШИБКА] Не найдены утилиты: ${missing[*]}"
         exit 1
     fi
-}
 
-check_deps
-mkdir -p "${WORK_DIR}" "${OUT_DIR}/matiec"
-
-clone_or_update() {
-    local repo="$1"
-    local dest="$2"
-    local ref="$3"
-    if [ ! -d "${dest}/.git" ]; then
-        echo "  Cloning ${repo} → ${dest}"
-        if [ -n "${ref}" ]; then
-            git clone --depth 1 --branch "${ref}" "${repo}" "${dest}" 2>/dev/null \
-                || git clone "${repo}" "${dest}"
-            if [ -n "${ref}" ] && [ -d "${dest}/.git" ]; then
-                git -C "${dest}" checkout "${ref}" 2>/dev/null || true
-            fi
-        else
-            git clone --depth 1 "${repo}" "${dest}"
-        fi
-    else
-        echo "  Using cached sources: ${dest}"
-        if [ -n "${ref}" ]; then
-            git -C "${dest}" fetch --depth 1 origin "${ref}" 2>/dev/null || git -C "${dest}" fetch origin "${ref}" 2>/dev/null || true
-            git -C "${dest}" checkout "${ref}" 2>/dev/null || true
-        fi
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        xcrun --show-sdk-path >/dev/null 2>&1 || \
+            die "Не найден macOS SDK. Установите Xcode Command Line Tools."
     fi
 }
 
-echo "[1/3] Sources"
-clone_or_update "${MATIEC_REPO}" "${WORK_DIR}/matiec_src" "${MATIEC_REF}"
-clone_or_update "${TINYCC_REPO}" "${WORK_DIR}/tinycc_src" "${TINYCC_REF}"
+# ==============================================================================
+# Проверка кросс-компиляторов
+# ==============================================================================
 
-rm -rf "${OUT_DIR}/matiec/lib"
-cp -a "${WORK_DIR}/matiec_src/lib" "${OUT_DIR}/matiec/lib"
-echo "  matiec lib → ${OUT_DIR}/matiec/lib"
-
-build_matiec() {
+check_target_deps() {
     local target="$1"
-    local host_flag=""
-    local strip_cmd="strip"
-    local ext=""
-    local ld_flags=""
-    local cxxflags="-O2"
-    local conf_env=()
+    local required=()
 
     case "$target" in
         linux-x64)
-            if [ "${HOST_OS}" = "Linux" ] && [ "${HOST_ARCH}" = "x86_64" ]; then
-                host_flag=""
-            else
-                host_flag="--host=x86_64-linux-gnu"
-            fi
-            strip_cmd="strip"
-            ld_flags="-static-libgcc -static-libstdc++"
+            required=(
+                gcc
+                g++
+                strip
+            )
             ;;
+
         linux-arm64)
-            if [ "${HOST_OS}" = "Linux" ] && { [ "${HOST_ARCH}" = "aarch64" ] || [ "${HOST_ARCH}" = "arm64" ]; }; then
-                host_flag=""
-                strip_cmd="strip"
-            else
-                host_flag="--host=aarch64-linux-gnu"
-                strip_cmd="aarch64-linux-gnu-strip"
-            fi
-            ld_flags="-static-libgcc -static-libstdc++"
+            required=(
+                aarch64-linux-gnu-gcc
+                aarch64-linux-gnu-g++
+                aarch64-linux-gnu-strip
+            )
             ;;
+
         linux-arm)
-            if [ "${HOST_OS}" = "Linux" ] && { [ "${HOST_ARCH}" = "armv7l" ] || [ "${HOST_ARCH}" = "arm" ]; }; then
-                host_flag=""
-                strip_cmd="strip"
-            else
-                host_flag="--host=arm-linux-gnueabihf"
-                strip_cmd="arm-linux-gnueabihf-strip"
-            fi
-            ld_flags="-static-libgcc -static-libstdc++"
+            required=(
+                arm-linux-gnueabihf-gcc
+                arm-linux-gnueabihf-g++
+                arm-linux-gnueabihf-strip
+            )
             ;;
+
+        win32-x64)
+            required=(
+                x86_64-w64-mingw32-gcc
+                x86_64-w64-mingw32-g++
+                x86_64-w64-mingw32-strip
+            )
+            ;;
+
         macos-arm64)
-            host_flag=""
-            strip_cmd="strip"
-            ld_flags=""
-            cxxflags="-O2 -arch arm64"
-            conf_env+=( "CXXFLAGS=${cxxflags}" "CFLAGS=${cxxflags}" "LDFLAGS=-arch arm64" )
+            if [[ "$(uname -s)" != "Darwin" ]]; then
+                die "macos-arm64 требует сборку на macOS."
+            fi
+
+            if [[ "$(uname -m)" != "arm64" ]]; then
+                die "macos-arm64 требует Apple Silicon."
+            fi
+
+            required=(
+                clang
+                clang++
+                strip
+                xcrun
+            )
             ;;
-        macos-x64)
-            host_flag=""
-            strip_cmd="strip"
-            ld_flags=""
-            cxxflags="-O2 -arch x86_64"
-            conf_env+=( "CXXFLAGS=${cxxflags}" "CFLAGS=${cxxflags}" "LDFLAGS=-arch x86_64" )
+    esac
+
+    local cmd
+
+    for cmd in "${required[@]}"; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            die "Для ${target} не найден инструмент: ${cmd}"
+        fi
+    done
+}
+
+# ==============================================================================
+# Загрузка исходников
+# ==============================================================================
+
+clone_sources() {
+    mkdir -p "$WORK_DIR"
+
+    if [ ! -d "${WORK_DIR}/matiec_src/.git" ]; then
+        log "Клонирование MatIEC..."
+
+        git clone --depth 1 \
+            "$MATIEC_REPO" \
+            "${WORK_DIR}/matiec_src"
+    fi
+
+    if [ ! -d "${WORK_DIR}/tinycc_src/.git" ]; then
+        log "Клонирование TinyCC..."
+
+        git clone --depth 1 \
+            "$TINYCC_REPO" \
+            "${WORK_DIR}/tinycc_src"
+    fi
+
+    if [ -n "$MATIEC_COMMIT" ]; then
+        git -C "${WORK_DIR}/matiec_src" fetch origin "$MATIEC_COMMIT"
+        git -C "${WORK_DIR}/matiec_src" checkout "$MATIEC_COMMIT"
+    fi
+
+    if [ -n "$TINYCC_COMMIT" ]; then
+        git -C "${WORK_DIR}/tinycc_src" fetch origin "$TINYCC_COMMIT"
+        git -C "${WORK_DIR}/tinycc_src" checkout "$TINYCC_COMMIT"
+    fi
+}
+
+# ==============================================================================
+# Подготовка общей библиотеки IEC 61131-3
+# ==============================================================================
+
+prepare_matiec_lib() {
+    log "Подготовка библиотеки MatIEC..."
+
+    mkdir -p "${OUT_DIR}/matiec"
+
+    rm -rf "${OUT_DIR}/matiec/lib"
+
+    cp -R \
+        "${WORK_DIR}/matiec_src/lib" \
+        "${OUT_DIR}/matiec/lib"
+}
+
+# ==============================================================================
+# Сборка MatIEC (iec2c)
+# ==============================================================================
+
+build_matiec() {
+    local target="$1"
+
+    local host_flag=""
+    local cc="gcc"
+    local cxx="g++"
+    local ar="ar"
+    local ranlib="ranlib"
+    local strip_cmd="strip"
+    local ext=""
+    local ld_flags=""
+
+    case "$target" in
+
+        linux-x64)
             ;;
+
+        linux-arm64)
+            host_flag="--host=aarch64-linux-gnu"
+            cc="aarch64-linux-gnu-gcc"
+            cxx="aarch64-linux-gnu-g++"
+            ar="aarch64-linux-gnu-ar"
+            ranlib="aarch64-linux-gnu-ranlib"
+            strip_cmd="aarch64-linux-gnu-strip"
+            ;;
+
+        linux-arm)
+            host_flag="--host=arm-linux-gnueabihf"
+            cc="arm-linux-gnueabihf-gcc"
+            cxx="arm-linux-gnueabihf-g++"
+            ar="arm-linux-gnueabihf-ar"
+            ranlib="arm-linux-gnueabihf-ranlib"
+            strip_cmd="arm-linux-gnueabihf-strip"
+            ;;
+
         win32-x64)
             host_flag="--host=x86_64-w64-mingw32"
+            cc="x86_64-w64-mingw32-gcc"
+            cxx="x86_64-w64-mingw32-g++"
+            ar="x86_64-w64-mingw32-ar"
+            ranlib="x86_64-w64-mingw32-ranlib"
             strip_cmd="x86_64-w64-mingw32-strip"
             ext=".exe"
             ld_flags="-static"
             ;;
-        *)
-            echo "[ERROR] Unknown target: $target"
-            return 1
+
+        macos-arm64)
+            host_flag=""
+            cc="clang"
+            cxx="clang++"
+            ar="ar"
+            ranlib="ranlib"
+            strip_cmd="strip"
+            ld_flags=""
             ;;
     esac
 
-    echo "  -> iec2c [${target}]"
+    log "Сборка MatIEC для ${target}..."
+
     local build_dir="${WORK_DIR}/matiec_${target}"
-    rm -rf "${build_dir}"
-    cp -a "${WORK_DIR}/matiec_src" "${build_dir}"
+    local output_dir="${OUT_DIR}/${target}"
 
-    pushd "${build_dir}" >/dev/null
-    # MatIEC sometimes needs missing scripts; autoreconf is safest
-    if [ -f configure.ac ] || [ -f configure.in ]; then
-        autoreconf -fi >/dev/null 2>&1 || autoreconf -i >/dev/null 2>&1 || true
-    fi
-    if [ ! -f configure ]; then
-        echo "  [ERROR] no configure script in MatIEC"
-        popd >/dev/null
-        return 1
-    fi
+    rm -rf "$build_dir"
+    mkdir -p "$output_dir"
 
-    if [ ${#conf_env[@]} -gt 0 ]; then
-        env "${conf_env[@]}" ./configure ${host_flag} CXXFLAGS="${cxxflags}" >/dev/null
-    else
-        ./configure ${host_flag} CXXFLAGS="${cxxflags}" LDFLAGS="${ld_flags}" >/dev/null
-    fi
-    make -j"${NPROC}" >/dev/null
+    cp -R "${WORK_DIR}/matiec_src" "$build_dir"
 
-    mkdir -p "${OUT_DIR}/${target}"
-    if [ -f "iec2c${ext}" ]; then
-        cp "iec2c${ext}" "${OUT_DIR}/${target}/iec2c${ext}"
-    elif [ -f "src/iec2c${ext}" ]; then
-        cp "src/iec2c${ext}" "${OUT_DIR}/${target}/iec2c${ext}"
-    else
-        # fallback: find binary
-        local found
-        found="$(find . -maxdepth 3 -type f -name "iec2c${ext}" | head -1)"
-        if [ -z "${found}" ]; then
-            echo "  [ERROR] iec2c binary not found after build"
-            popd >/dev/null
-            return 1
-        fi
-        cp "${found}" "${OUT_DIR}/${target}/iec2c${ext}"
-    fi
-    ${strip_cmd} "${OUT_DIR}/${target}/iec2c${ext}" 2>/dev/null || true
-    chmod +x "${OUT_DIR}/${target}/iec2c${ext}" 2>/dev/null || true
-    popd >/dev/null
+    pushd "$build_dir" >/dev/null
+
+   echo "[DEBUG] autoreconf..."
+autoreconf -fi || {
+    echo "[ERROR] autoreconf failed"
+    return 1
 }
+
+echo "[DEBUG] configure..."
+CC="$cc" \
+CXX="$cxx" \
+AR="$ar" \
+RANLIB="$ranlib" \
+./configure \
+    ${host_flag:+$host_flag} \
+    CFLAGS="-O2" \
+    CXXFLAGS="-O2" \
+    LDFLAGS="$ld_flags" || {
+        echo "[ERROR] configure failed"
+        return 1
+    }
+
+echo "[DEBUG] make..."
+make -j1 V=1 || {
+    echo "[ERROR] make failed"
+    return 1
+}
+
+echo "[DEBUG] iec2c build completed"
+
+    if [ ! -f "iec2c${ext}" ]; then
+        die "MatIEC не создал iec2c${ext} для ${target}"
+    fi
+
+    cp "iec2c${ext}" "${output_dir}/iec2c${ext}"
+
+    "$strip_cmd" "${output_dir}/iec2c${ext}"
+
+    popd >/dev/null
+
+    log "MatIEC ${target}: OK"
+}
+
+# ==============================================================================
+# Сборка TinyCC (tcc)
+# ==============================================================================
 
 build_tinycc() {
     local target="$1"
+
     local cross_prefix=""
     local os_flag=""
     local cpu_flag=""
     local strip_cmd="strip"
     local ext=""
-    local extra_cfg=()
 
     case "$target" in
+
         linux-x64)
-            if [ "${HOST_OS}" = "Linux" ] && [ "${HOST_ARCH}" = "x86_64" ]; then
-                cross_prefix=""
-            fi
+            cross_prefix=""
             cpu_flag="--cpu=x86_64"
-            strip_cmd="strip"
             ;;
+
         linux-arm64)
-            if [ "${HOST_OS}" = "Linux" ] && { [ "${HOST_ARCH}" = "aarch64" ] || [ "${HOST_ARCH}" = "arm64" ]; }; then
-                cross_prefix=""
-            else
-                cross_prefix="aarch64-linux-gnu-"
-            fi
+            cross_prefix="aarch64-linux-gnu-"
             cpu_flag="--cpu=aarch64"
-            strip_cmd="$( [ -n "${cross_prefix}" ] && echo "${cross_prefix}strip" || echo strip )"
+            strip_cmd="aarch64-linux-gnu-strip"
             ;;
+
         linux-arm)
-            if [ "${HOST_OS}" = "Linux" ] && { [ "${HOST_ARCH}" = "armv7l" ] || [ "${HOST_ARCH}" = "arm" ]; }; then
-                cross_prefix=""
-            else
-                cross_prefix="arm-linux-gnueabihf-"
-            fi
+            cross_prefix="arm-linux-gnueabihf-"
             cpu_flag="--cpu=arm"
-            strip_cmd="$( [ -n "${cross_prefix}" ] && echo "${cross_prefix}strip" || echo strip )"
+            strip_cmd="arm-linux-gnueabihf-strip"
             ;;
-        macos-arm64)
-            cross_prefix=""
-            os_flag=""
-            cpu_flag="--cpu=aarch64"
-            strip_cmd="strip"
-            extra_cfg+=( "--config-mingw32=no" )
-            # TinyCC on Darwin: prefer triple if supported
-            if ./configure --help 2>/dev/null | grep -q -- '--triple'; then
-                extra_cfg+=( "--triple=arm64-apple-darwin" )
-            fi
-            ;;
-        macos-x64)
-            cross_prefix=""
-            cpu_flag="--cpu=x86_64"
-            strip_cmd="strip"
-            extra_cfg+=( "--config-mingw32=no" )
-            ;;
+
         win32-x64)
             cross_prefix="x86_64-w64-mingw32-"
             os_flag="--os=windows"
@@ -306,74 +428,221 @@ build_tinycc() {
             strip_cmd="x86_64-w64-mingw32-strip"
             ext=".exe"
             ;;
-        *)
-            echo "[ERROR] Unknown target for tcc: $target"
-            return 1
+
+        macos-arm64)
+            cross_prefix=""
+            os_flag=""
+            cpu_flag=""
+            strip_cmd="strip"
+            ext=""
             ;;
     esac
 
-    echo "  -> tcc [${target}]"
+    log "Сборка TinyCC для ${target}..."
+
     local build_dir="${WORK_DIR}/tcc_${target}"
     local install_dir="${OUT_DIR}/${target}/tcc_runtime"
-    rm -rf "${build_dir}" "${install_dir}"
-    cp -a "${WORK_DIR}/tinycc_src" "${build_dir}"
+    local output_dir="${OUT_DIR}/${target}"
 
-    pushd "${build_dir}" >/dev/null
-    local cfg=(
-        --prefix="${install_dir}"
-        ${cpu_flag}
-    )
-    if [ -n "${cross_prefix}" ]; then
-        cfg+=( --cross-prefix="${cross_prefix}" )
-    fi
-    if [ -n "${os_flag}" ]; then
-        cfg+=( ${os_flag} )
-    fi
-    cfg+=( --extra-cflags="-O2" )
-    cfg+=( "${extra_cfg[@]+"${extra_cfg[@]}"}" )
+    rm -rf "$build_dir" "$install_dir"
 
-    # shellcheck disable=SC2086
-    ./configure "${cfg[@]}" >/dev/null 2>&1 || ./configure --prefix="${install_dir}" ${cpu_flag} --extra-cflags="-O2" >/dev/null
+    mkdir -p "$output_dir"
 
-    make -j"${NPROC}" >/dev/null
-    make install >/dev/null
+    cp -R "${WORK_DIR}/tinycc_src" "$build_dir"
 
-    mkdir -p "${OUT_DIR}/${target}"
-    if [ -f "${install_dir}/bin/tcc${ext}" ]; then
-        mv "${install_dir}/bin/tcc${ext}" "${OUT_DIR}/${target}/tcc${ext}"
-    elif [ -f "${install_dir}/tcc${ext}" ]; then
-        mv "${install_dir}/tcc${ext}" "${OUT_DIR}/${target}/tcc${ext}"
-    elif [ -f "tcc${ext}" ]; then
-        cp "tcc${ext}" "${OUT_DIR}/${target}/tcc${ext}"
+    pushd "$build_dir" >/dev/null
+
+    if [[ "$target" == "macos-arm64" ]]; then
+
+        export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+
+        export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+
+        CC=clang \
+        AR=ar \
+        ./configure \
+            --prefix="$install_dir" \
+            --extra-cflags="-O2"
+
     else
-        local found
-        found="$(find "${install_dir}" -type f -name "tcc${ext}" 2>/dev/null | head -1)"
-        if [ -z "${found}" ]; then
-            found="$(find . -maxdepth 2 -type f -name "tcc${ext}" | head -1)"
-        fi
-        if [ -z "${found}" ]; then
-            echo "  [ERROR] tcc binary not found after build"
-            popd >/dev/null
-            return 1
-        fi
-        cp "${found}" "${OUT_DIR}/${target}/tcc${ext}"
+
+        ./configure \
+            --prefix="$install_dir" \
+            --cross-prefix="$cross_prefix" \
+            ${os_flag:+$os_flag} \
+            ${cpu_flag:+$cpu_flag} \
+            --extra-cflags="-O2"
+
     fi
-    ${strip_cmd} "${OUT_DIR}/${target}/tcc${ext}" 2>/dev/null || true
-    chmod +x "${OUT_DIR}/${target}/tcc${ext}" 2>/dev/null || true
+
+    make -j"$(get_jobs)"
+
+    make install
+
+    local tcc_binary=""
+
+    if [ -f "${install_dir}/bin/tcc${ext}" ]; then
+        tcc_binary="${install_dir}/bin/tcc${ext}"
+
+    elif [ -f "${install_dir}/tcc${ext}" ]; then
+        tcc_binary="${install_dir}/tcc${ext}"
+
+    else
+        die "Не найден бинарник tcc${ext} для ${target}"
+    fi
+
+    mv "$tcc_binary" "${output_dir}/tcc${ext}"
+
+    "$strip_cmd" "${output_dir}/tcc${ext}"
+
     popd >/dev/null
+
+    log "TinyCC ${target}: OK"
 }
 
-echo "[2/3] Build"
-for target in "${TARGETS[@]}"; do
-    echo "------------------------------------------------------------"
-    echo "Platform: ${target}"
-    build_matiec "${target}"
-    build_tinycc "${target}"
-    echo "  OK: ${OUT_DIR}/${target}/"
-    ls -la "${OUT_DIR}/${target}/" || true
-done
+# ==============================================================================
+# Проверка бинарников
+# ==============================================================================
 
-echo "[3/3] Done"
-echo "============================================================"
-du -sh "${OUT_DIR}"/* 2>/dev/null || true
-echo "Copy '${OUT_DIR}' into SoftPLC project root as 'bin/'."
+verify_binary() {
+    local target="$1"
+    local binary="$2"
+
+    if [ ! -f "$binary" ]; then
+        die "Бинарник отсутствует: $binary"
+    fi
+
+    log "Проверка: $binary"
+
+    file "$binary"
+
+    case "$target" in
+
+        linux-x64)
+            file "$binary" | grep -q "x86-64" ||
+                die "Неверная архитектура linux-x64: $binary"
+            ;;
+
+        linux-arm64)
+            file "$binary" | grep -qi "ARM aarch64" ||
+                die "Неверная архитектура linux-arm64: $binary"
+            ;;
+
+        linux-arm)
+            file "$binary" | grep -qi "ARM" ||
+                die "Неверная архитектура linux-arm: $binary"
+            ;;
+
+        win32-x64)
+            file "$binary" | grep -qi "PE32+" ||
+                die "Неверный формат Windows: $binary"
+            ;;
+
+        macos-arm64)
+            file "$binary" | grep -q "Mach-O 64-bit arm64" ||
+                die "Неверная архитектура macos-arm64: $binary"
+            ;;
+    esac
+}
+
+# ==============================================================================
+# Проверка платформенных бинарников
+# ==============================================================================
+
+verify_target() {
+    local target="$1"
+    local ext=""
+
+    [[ "$target" == "win32-x64" ]] && ext=".exe"
+
+    verify_binary \
+        "$target" \
+        "${OUT_DIR}/${target}/iec2c${ext}"
+
+    verify_binary \
+        "$target" \
+        "${OUT_DIR}/${target}/tcc${ext}"
+}
+
+# ==============================================================================
+# Основная программа
+# ==============================================================================
+
+main() {
+
+    echo "============================================================"
+    echo " SoftPLC Toolchain Builder"
+    echo "============================================================"
+
+    echo "Целевые платформы: ${TARGETS[*]}"
+    echo "Рабочая директория: ${WORK_DIR}"
+    echo "Каталог результата: ${OUT_DIR}"
+
+    echo "============================================================"
+
+    echo "[DEBUG] PATH=$PATH"
+        echo "[DEBUG] bison path: $(command -v bison)"
+        echo "[DEBUG] bison version:"
+        bison --version | head -n 1
+
+        echo "[DEBUG] Homebrew bison:"
+        "$(brew --prefix bison)/bin/bison" --version | head -n 1
+    validate_targets
+
+    check_deps
+
+    local target
+
+    for target in "${TARGETS[@]}"; do
+        check_target_deps "$target"
+    done
+
+    mkdir -p "$WORK_DIR" "$OUT_DIR"
+
+    clone_sources
+
+    prepare_matiec_lib
+
+    echo ""
+    echo "[СБОРКА] Начало кросс-компиляции"
+    echo ""
+
+    for target in "${TARGETS[@]}"; do
+
+        echo "------------------------------------------------------------"
+        echo "Платформа: ${target}"
+        echo "------------------------------------------------------------"
+
+        build_matiec "$target"
+
+        build_tinycc "$target"
+
+        verify_target "$target"
+
+        echo ""
+        log "Платформа ${target}: УСПЕШНО"
+        echo ""
+    done
+
+    echo "============================================================"
+    echo " СБОРКА ЗАВЕРШЕНА"
+    echo "============================================================"
+
+    for target in "${TARGETS[@]}"; do
+        echo ""
+        echo "Платформа: ${target}"
+
+        du -sh "${OUT_DIR}/${target}"
+    done
+
+    echo ""
+    echo "Общая библиотека IEC:"
+    du -sh "${OUT_DIR}/matiec"
+
+    echo ""
+    echo "Итоговый каталог: ${OUT_DIR}"
+    echo "============================================================"
+
+}
+
+main "$@"
