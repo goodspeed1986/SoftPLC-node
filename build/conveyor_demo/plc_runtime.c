@@ -1,4 +1,4 @@
-/* Автоматически сгенерировано SoftPLC Codegen v1.3 (RETAIN + Diagnostics + OnlineChange) */
+/* Автоматически сгенерировано SoftPLC Codegen v1.4 (MatIEC __GET_VAR/__SET_VAR + RETAIN + Diagnostics) */
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -44,7 +44,7 @@ extern void config_run__(unsigned long tick);
 extern IEC_TIME __CURRENT_TIME;
 extern unsigned long long common_ticktime__;
 
-
+extern PRG_CONVEYOR STD_RESSOURCE__MAININST;
 
 #pragma pack(push, 1)
 typedef struct {
@@ -56,7 +56,18 @@ typedef struct {
     volatile uint32_t target_cycle_us;// 20..23
     volatile int32_t last_jitter_us; // 24..27
     volatile uint32_t cmd_flags;     // 28..31: bit 0 = reset max_scan_us
-
+    uint8_t var_in_0; // IN_STARTBTN (BOOL) @ 32
+    uint8_t var_in_1; // IN_STOPBTN (BOOL) @ 33
+    uint8_t var_in_2; // IN_FAULT (BOOL) @ 34
+    uint8_t var_out_0; // IN_STARTBTN (BOOL) @ 35
+    uint8_t var_out_1; // IN_STOPBTN (BOOL) @ 36
+    uint8_t var_out_2; // IN_FAULT (BOOL) @ 37
+    uint8_t var_out_3; // OUT_MOTOR (BOOL) @ 38
+    uint8_t var_out_4; // OUT_ALARM (BOOL) @ 39
+    uint8_t var_out_5; // RUNNING (BOOL) @ 40
+    uint8_t _pad_41[1];
+    int16_t var_out_6; // CNT (INT) @ 42
+    uint16_t var_out_7; // CNT1 (UINT) @ 44
 } SharedMemoryLayout;
 #pragma pack(pop)
 
@@ -121,18 +132,29 @@ static inline uint64_t get_monotonic_ns(void) {
 static void apply_inputs_from_shm(int32_t* last_in_seq) {
     int32_t seq1 = atomic_load_acq(&shm->in_seq);
     if ((seq1 & 1) == 0 && seq1 != *last_in_seq) {
-
+            uint8_t tmp_var_in_0 = shm->var_in_0;
+            uint8_t tmp_var_in_1 = shm->var_in_1;
+            uint8_t tmp_var_in_2 = shm->var_in_2;
         memory_barrier();
         int32_t seq2 = atomic_load_acq(&shm->in_seq);
         if (seq1 == seq2) {
-
+                __SET_VAR(STD_RESSOURCE__MAININST.,IN_STARTBTN,,(tmp_var_in_0 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
+                __SET_VAR(STD_RESSOURCE__MAININST.,IN_STOPBTN,,(tmp_var_in_1 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
+                __SET_VAR(STD_RESSOURCE__MAININST.,IN_FAULT,,(tmp_var_in_2 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
             *last_in_seq = seq1;
         }
     }
 }
 
 static void write_outputs_to_shm(void) {
-
+        shm->var_out_0 = (__GET_VAR(STD_RESSOURCE__MAININST.IN_STARTBTN,) ? 1 : 0);
+        shm->var_out_1 = (__GET_VAR(STD_RESSOURCE__MAININST.IN_STOPBTN,) ? 1 : 0);
+        shm->var_out_2 = (__GET_VAR(STD_RESSOURCE__MAININST.IN_FAULT,) ? 1 : 0);
+        shm->var_out_3 = (__GET_VAR(STD_RESSOURCE__MAININST.OUT_MOTOR,) ? 1 : 0);
+        shm->var_out_4 = (__GET_VAR(STD_RESSOURCE__MAININST.OUT_ALARM,) ? 1 : 0);
+        shm->var_out_5 = (__GET_VAR(STD_RESSOURCE__MAININST.RUNNING,) ? 1 : 0);
+        shm->var_out_6 = (int16_t)__GET_VAR(STD_RESSOURCE__MAININST.CNT,);
+        shm->var_out_7 = (uint16_t)__GET_VAR(STD_RESSOURCE__MAININST.CNT1,);
 }
 
 static void run_plc_cycle_loop(void) {
@@ -235,7 +257,6 @@ static void* thread_entry(void* arg) { run_plc_cycle_loop(); return NULL; }
 EXPORT void plc_init_only(void* shared_buffer_ptr) {
     shm = (SharedMemoryLayout*)shared_buffer_ptr;
     config_init__();
-    // Сразу применяем начальные входы / восстановленные RETAIN-значения до первого скана!
     int32_t dummy_seq = 0;
     apply_inputs_from_shm(&dummy_seq);
     write_outputs_to_shm();

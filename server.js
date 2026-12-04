@@ -6,11 +6,13 @@ const AdmZip = require('adm-zip');
 const { SoftPlcEngine } = require('./index');
 const { ModbusFieldBus } = require('./modbus');
 
-const PORT = process.env.PORT || 3002 ;
+const PORT = process.env.PORT || 3002;
 const PROJECTS_DIR = path.join(__dirname, 'projects');
+const BUILDS_DIR = path.join(__dirname, 'build');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 fs.mkdirSync(PROJECTS_DIR, { recursive: true });
+fs.mkdirSync(BUILDS_DIR, { recursive: true });
 
 function listProjects() {
     return fs.readdirSync(PROJECTS_DIR, { withFileTypes: true })
@@ -39,6 +41,12 @@ function getProjectSrcDir(projectName) {
     const safe = sanitizeProjectName(projectName);
     if (!safe) throw new Error('Некорректное имя проекта');
     return path.join(PROJECTS_DIR, safe, 'src');
+}
+
+function getProjectBuildDir(projectName) {
+    const safe = sanitizeProjectName(projectName);
+    if (!safe) throw new Error('Некорректное имя проекта');
+    return path.join(BUILDS_DIR, safe);
 }
 
 function ensureDefaultProject() {
@@ -82,7 +90,7 @@ function scanProjectStructure(srcDir) {
                     else if (pType === 'FUNCTION') functions.push({ name: pName, file: fileName });
                     else programs.push({ name: pName, file: fileName });
                     continue;
-                } catch (_) {}
+                } catch (_) { }
             }
         }
 
@@ -178,7 +186,7 @@ END_CONFIGURATION
 `;
 
     const safeTask = sanitizePouName(taskName, 'Task');
-    if (!new RegExp(`\bTASK\s+${safeTask}\b`, 'i').test(cfgText)) {
+    if (!new RegExp(`\\bTASK\\s+${safeTask}\\b`, 'i').test(cfgText)) {
         cfgText = cfgText.replace(
             /(RESOURCE\s+[a-zA-Z0-9_]+\s+ON\s+[a-zA-Z0-9_]+\s*)/i,
             `$1\n        TASK ${safeTask}(INTERVAL := T#20ms, PRIORITY := 2);\n`
@@ -200,10 +208,21 @@ END_CONFIGURATION
 let activeProject = ensureDefaultProject();
 
 const engine = new SoftPlcEngine({
-    workDir: path.join(__dirname, 'build'),
+    workDir: getProjectBuildDir(activeProject),
     retainFile: path.join(PROJECTS_DIR, activeProject, 'plc_retain.ret')
 });
 engine.forcedVars = new Map();
+
+function applyForcedVarsToBridge() {
+    if (!engine.isRunning || !engine.bridge || typeof engine.bridge.writeInputs !== 'function') return;
+    if (!engine.forcedVars || engine.forcedVars.size === 0) return;
+
+    const payload = {};
+    for (const [key, val] of engine.forcedVars.entries()) {
+        payload[key] = val;
+    }
+    engine.bridge.writeInputs(payload);
+}
 
 const modbus = new ModbusFieldBus(engine, { port: 5020 });
 
@@ -240,7 +259,9 @@ function switchProject(projectName, autoStart = true) {
     activeProject = safe;
 
     const { RetainManager } = require('./retain');
-    engine.workDir = getProjectBuildDir(activeProject);
+    const buildDir = getProjectBuildDir(activeProject);
+    fs.mkdirSync(buildDir, { recursive: true });
+    engine.workDir = buildDir;
     engine.retainManager = new RetainManager(
         path.join(PROJECTS_DIR, activeProject, 'plc_retain.ret'),
         { autosaveIntervalMs: 5000 }
@@ -343,7 +364,7 @@ END_CONFIGURATION
                 if (manifestEntry) {
                     try {
                         requestedName = sanitizeProjectName(JSON.parse(manifestEntry.getData().toString('utf8')).name);
-                    } catch (_) {}
+                    } catch (_) { }
                 }
             }
             if (!requestedName) requestedName = `imported_${Date.now()}`;
@@ -492,13 +513,17 @@ END_${upperType}
 
         if (req.method === 'POST' && url.pathname === '/api/compile') {
             const srcDir = getProjectSrcDir(activeProject);
+            const buildDir = getProjectBuildDir(activeProject);
+            fs.mkdirSync(buildDir, { recursive: true });
+            engine.workDir = buildDir;
             try {
                 const resUpdate = engine.onlineUpdate(srcDir);
+                applyForcedVarsToBridge();
                 return sendJson(res, 200, {
                     ok: true,
                     mode: resUpdate.mode,
                     tick: resUpdate.tick || 0,
-                    log: `Проект [${activeProject}] собран. Режим: ${resUpdate.mode} (Tick: ${resUpdate.tick || 0})`
+                    log: `Проект [${activeProject}] собран в [${path.basename(buildDir)}]. Режим: ${resUpdate.mode} (Tick: ${resUpdate.tick || 0})`
                 });
             } catch (err) {
                 return sendJson(res, 200, { ok: false, error: err.message });
@@ -507,8 +532,15 @@ END_${upperType}
 
         if (req.method === 'POST' && url.pathname === '/api/force') {
             const { name, value, enabled } = await readJson(req);
-            if (enabled) engine.forcedVars.set(name, value);
-            else engine.forcedVars.delete(name);
+            const key = String(name || '').trim().toUpperCase();
+            if (!key) return sendJson(res, 400, { ok: false, error: 'Не указано имя переменной' });
+
+            if (enabled) {
+                engine.forcedVars.set(key, value);
+                applyForcedVarsToBridge();
+            } else {
+                engine.forcedVars.delete(key);
+            }
             return sendJson(res, 200, { ok: true });
         }
 
@@ -523,6 +555,62 @@ END_${upperType}
             if (action === 'resetMaxScan') engine.resetDiagnostics();
             else if (action === 'saveRetain' && engine.bridge) engine.retainManager.save(engine.bridge.readRetainSnapshot(), true);
             return sendJson(res, 200, { ok: true });
+        }
+
+        if (req.method === 'POST' && url.pathname === '/api/runtime') {
+            const { action } = await readJson(req);
+            const srcDir = getProjectSrcDir(activeProject);
+            const buildDir = getProjectBuildDir(activeProject);
+            fs.mkdirSync(buildDir, { recursive: true });
+            engine.workDir = buildDir;
+
+            if (action === 'pause') {
+                if (!engine.isRunning) {
+                    return sendJson(res, 400, { ok: false, error: 'Рантайм не запущен' });
+                }
+                if (typeof engine.pause === 'function') {
+                    engine.pause();
+                } else if (engine.fns && typeof engine.fns.plc_pause === 'function') {
+                    engine.fns.plc_pause();
+                    engine.isPaused = true;
+                } else {
+                    return sendJson(res, 500, { ok: false, error: 'Метод pause() / plc_pause не реализован в движке' });
+                }
+            } else if (action === 'resume') {
+                if (!engine.isRunning) {
+                    engine.start(srcDir);
+                    engine.isPaused = false;
+                    applyForcedVarsToBridge();
+                } else if (typeof engine.resume === 'function') {
+                    engine.resume();
+                } else if (engine.fns && typeof engine.fns.plc_resume === 'function') {
+                    engine.fns.plc_resume();
+                    engine.isPaused = false;
+                } else {
+                    return sendJson(res, 500, { ok: false, error: 'Метод resume() / plc_resume не реализован в движке' });
+                }
+            } else if (action === 'restart') {
+                if (engine.isRunning && typeof engine.stop === 'function') {
+                    engine.stop();
+                }
+                engine.isPaused = false;
+                engine.start(srcDir);
+                applyForcedVarsToBridge();
+            } else if (action === 'stop') {
+                if (engine.isRunning && typeof engine.stop === 'function') {
+                    engine.stop();
+                }
+                engine.isPaused = false;
+            } else {
+                return sendJson(res, 400, { ok: false, error: `Неизвестное действие рантайма: ${action}` });
+            }
+
+            return sendJson(res, 200, {
+                ok: true,
+                action,
+                isRunning: Boolean(engine.isRunning),
+                isPaused: Boolean(engine.isPaused)
+            });
         }
 
         const filePath = path.join(PUBLIC_DIR, url.pathname === '/' ? 'index.html' : url.pathname);
@@ -540,30 +628,58 @@ END_${upperType}
 
 const wss = new WebSocketServer({ server });
 
-setInterval(() => {
-    if (wss.clients.size === 0) return;
-    const diag = engine.getDiagnostics() || {
-        tickSeq: 0, lastScanUs: 0, maxScanUs: 0, overrunCount: 0,
-        targetCycleUs: 10000, lastJitterUs: 0, cpuLoadPct: 0
-    };
-    const variables = [];
-    if (engine.isRunning && engine.meta && engine.bridge) {
-        const liveValues = engine.readOutputs();
-        for (const field of engine.meta.outputs) {
-            variables.push({
-                name: field.name,
-                iecType: field.iecType,
-                varClass: field.varClass,
-                isRetain: field.isRetain,
-                offset: field.offset,
-                value: liveValues[field.name],
-                forced: engine.forcedVars.has(field.name)
-            });
-        }
+let cycleWatcherActive = false;
+let lastObservedOutSeq = 0;
+let lastCycleLogTime = 0;
+
+function handleCycleCompleted(outputs, diag) {
+    applyForcedVarsToBridge();
+
+    const freshOutputs = engine.bridge && typeof engine.bridge.readOutputs === 'function'
+        ? engine.bridge.readOutputs()
+        : outputs;
+
+    if (typeof engine.onCycleCallback === 'function') {
+        engine.onCycleCallback(freshOutputs, diag);
     }
+
+    const now = Date.now();
+    if (now - lastCycleLogTime >= 500) {
+        lastCycleLogTime = now;
+        /*console.log(
+            `[PLC Cycle Done] project=${activeProject} seq=${diag.tickSeq} scan=${diag.lastScanUs}us vars=`,
+            freshOutputs
+        );*/
+    }
+
+    if (wss.clients.size === 0) return;
+
+    const variables = [];
+    const pool = (engine.meta && (engine.meta.allVars || engine.meta.outputs)) || [];
+    const seen = new Set();
+
+    for (const field of pool) {
+        const upperName = String(field.name || '').toUpperCase();
+        if (!upperName || seen.has(upperName)) continue;
+        seen.add(upperName);
+
+        const forced = engine.forcedVars.has(upperName);
+        const val = forced ? engine.forcedVars.get(upperName) : freshOutputs[field.name];
+
+        variables.push({
+            name: field.name,
+            iecType: field.iecType,
+            varClass: field.varClass,
+            isRetain: field.isRetain,
+            offset: field.offset,
+            value: val,
+            forced
+        });
+    }
+
     const packet = JSON.stringify({
         activeProject,
-        isRunning: engine.isRunning,
+        isRunning: Boolean(engine.isRunning),
         telemetry: diag,
         variables,
         plant: modbus.plant,
@@ -573,24 +689,120 @@ setInterval(() => {
             holdingRegisters: Array.from(modbus.holdingRegisters.slice(0, 8))
         }
     });
-    for (const client of wss.clients) {
-        if (client.readyState === 1) client.send(packet);
-    }
-}, 50);
 
-function getProjectBuildDir(projectName) {
-    const safe = sanitizeProjectName(projectName);
-    if (!safe) throw new Error('Некорректное имя проекта');
-    return path.join(__dirname, 'build', safe);
+    for (const client of wss.clients) {
+        if (client.readyState === 1) {
+            client.send(packet);
+        }
+    }
+}
+
+async function watchPlcCycles() {
+    if (cycleWatcherActive) return;
+    cycleWatcherActive = true;
+
+    while (true) {
+        if (!engine.isRunning || !engine.bridge || !engine.bridge.ctrlView) {
+            lastObservedOutSeq = 0;
+            await new Promise(r => setTimeout(r, 50));
+            continue;
+        }
+
+        const ctrlView = engine.bridge.ctrlView;
+        const currentSeq = Atomics.load(ctrlView, 0);
+
+        if (currentSeq !== lastObservedOutSeq) {
+            lastObservedOutSeq = currentSeq;
+            const diag = typeof engine.getDiagnostics === 'function'
+                ? engine.getDiagnostics()
+                : (typeof engine.bridge.readDiagnostics === 'function' ? engine.bridge.readDiagnostics() : null);
+            const outputs = typeof engine.readOutputs === 'function'
+                ? engine.readOutputs()
+                : (typeof engine.bridge.readOutputs === 'function' ? engine.bridge.readOutputs() : {});
+
+            handleCycleCompleted(outputs, diag || {
+                tickSeq: currentSeq,
+                lastScanUs: 0,
+                maxScanUs: 0,
+                overrunCount: 0,
+                targetCycleUs: 10000,
+                lastJitterUs: 0,
+                cpuLoadPct: 0
+            });
+            continue;
+        }
+
+        const waitRes = Atomics.waitAsync(ctrlView, 0, currentSeq, 25);
+        if (waitRes.async) {
+            await waitRes.value;
+        }
+    }
+}
+
+function buildWsPacket() {
+    const diag = (typeof engine.getDiagnostics === 'function' ? engine.getDiagnostics() : null) || {
+        tickSeq: 0, lastScanUs: 0, maxScanUs: 0, overrunCount: 0,
+        targetCycleUs: 10000, lastJitterUs: 0, cpuLoadPct: 0
+    };
+
+    const variables = [];
+    if (engine.isRunning && engine.meta && engine.bridge) {
+        const freshOutputs = typeof engine.bridge.readOutputs === 'function'
+            ? engine.bridge.readOutputs()
+            : {};
+        const pool = engine.meta.allVars || engine.meta.outputs || [];
+        const seen = new Set();
+
+        for (const field of pool) {
+            const upperName = String(field.name || '').toUpperCase();
+            if (!upperName || seen.has(upperName)) continue;
+            seen.add(upperName);
+
+            const forced = engine.forcedVars.has(upperName);
+            const val = forced ? engine.forcedVars.get(upperName) : freshOutputs[field.name];
+
+            variables.push({
+                name: field.name,
+                iecType: field.iecType,
+                varClass: field.varClass,
+                isRetain: field.isRetain,
+                offset: field.offset,
+                value: val,
+                forced
+            });
+        }
+    }
+
+    return JSON.stringify({
+        activeProject,
+        isRunning: Boolean(engine.isRunning),
+        isPaused: Boolean(engine.isPaused),
+        telemetry: diag,
+        variables
+    });
+}
+
+function broadcastState() {
+    if (wss.clients.size === 0) return;
+    const packet = buildWsPacket();
+    for (const client of wss.clients) {
+        if (client.readyState === 1) {
+            client.send(packet);
+        }
+    }
 }
 
 (async () => {
     try {
+        const buildDir = getProjectBuildDir(activeProject);
+        fs.mkdirSync(buildDir, { recursive: true });
+        engine.workDir = buildDir;
         engine.start(getProjectSrcDir(activeProject));
     } catch (err) {
         console.warn(`[SoftPLC] Стартовый проект "${activeProject}" ожидает компиляции в Web-IDE:`, err.message);
     }
     modbus.start();
+    watchPlcCycles();
     server.listen(PORT, () => {
         console.log(`[Web-IDE v1.7 IEC Multi-Lang (ST/SFC/FBD/IL/LD)] Открыто: http://localhost:${PORT}`);
     });

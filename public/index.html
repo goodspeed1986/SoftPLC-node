@@ -19,7 +19,7 @@
     .telemetry { display: flex; gap: 10px; font-size: 11px; font-family: monospace; white-space: nowrap; }
     .telemetry span b { color: var(--green); }
 
-    .main { flex: 1; display: grid; grid-template-columns: 235px 1.25fr 1.1fr 0.85fr; gap: 1px; background: var(--border); overflow: hidden; }
+    .main { flex: 1; display: grid; grid-template-columns: 235px 1.25fr 1.15fr 260px; gap: 1px; background: var(--border); overflow: hidden; }
     .pane { background: var(--panel); display: flex; flex-direction: column; overflow: hidden; }
     .pane-head { padding: 8px 10px; background: #162032; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; gap: 6px; }
 
@@ -41,8 +41,9 @@
     textarea { flex: 1; width: 100%; background: #0b1120; color: #f8fafc; border: none; padding: 12px; font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 13px; line-height: 1.5; resize: none; outline: none; }
     .console { height: 92px; background: #090d16; border-top: 1px solid var(--border); padding: 8px 10px; font-family: monospace; font-size: 11.5px; overflow-y: auto; color: var(--muted); white-space: pre-wrap; }
 
-    button { background: #334155; color: var(--text); border: none; padding: 5px 8px; border-radius: 4px; cursor: pointer; font-size: 11px; font-weight: 600; }
-    button:hover { filter: brightness(1.15); }
+    button { background: #334155; color: var(--text); border: none; padding: 6px 9px; border-radius: 4px; cursor: pointer; font-size: 11.5px; font-weight: 600; transition: filter 0.12s, opacity 0.12s; }
+    button:hover:not(:disabled) { filter: brightness(1.15); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
     button.primary { background: var(--green); color: #052e16; }
     button.danger { background: var(--red); color: #fff; }
     button.warn { background: var(--amber); color: #000; }
@@ -59,11 +60,17 @@
     .dir-IN { color: #38bdf8; } .dir-OUT { color: #f472b6; } .dir-VAR { color: #a78bfa; }
 
     .card { background: #0f172a; border: 1px solid var(--border); border-radius: 6px; padding: 10px; margin-bottom: 10px; }
-    .card h4 { font-size: 11.5px; color: var(--muted); margin-bottom: 8px; text-transform: uppercase; }
-    .tank { height: 20px; background: #1e293b; border-radius: 4px; overflow: hidden; position: relative; margin: 6px 0; border: 1px solid var(--border); }
-    .tank-fill { height: 100%; background: linear-gradient(90deg, #0284c7, #38bdf8); transition: width 0.1s; }
-    .tank-label { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; }
-    .row-btns { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 8px; }
+    .card h4 { font-size: 11px; color: var(--muted); margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.04em; }
+    .rt-status-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; font-size: 12px; }
+    .rt-pill { padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; font-family: monospace; }
+    .rt-running { background: rgba(34,197,94,0.18); color: var(--green); border: 1px solid rgba(34,197,94,0.35); }
+    .rt-paused { background: rgba(245,158,11,0.18); color: var(--amber); border: 1px solid rgba(245,158,11,0.35); }
+    .rt-stopped { background: rgba(239,68,68,0.18); color: var(--red); border: 1px solid rgba(239,68,68,0.35); }
+    .rt-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .rt-grid button { width: 100%; padding: 8px 6px; display: flex; align-items: center; justify-content: center; gap: 5px; }
+    .rt-meta { font-family: monospace; font-size: 11px; color: var(--muted); display: flex; flex-direction: column; gap: 5px; }
+    .rt-meta div { display: flex; justify-content: space-between; }
+    .rt-meta b { color: var(--text); }
     .hint { font-size: 10.5px; color: var(--muted); line-height: 1.35; }
   </style>
 </head>
@@ -91,13 +98,12 @@
   </header>
 
   <div class="main">
-    <!-- 1. НАВИГАТОР POU И ЗАДАЧ (СТИЛЬ CODESYS 2.3) -->
+    <!-- 1. НАВИГАТОР POU И ЗАДАЧ -->
     <section class="pane">
       <div class="pane-head">
         <span>POU & Task Manager</span>
       </div>
 
-      <!-- Создание нового POU: PROGRAM (PRG), FUNCTION_BLOCK (FB), FUNCTION (FUN) -->
       <div class="create-pou-box">
         <div class="tree-title">Новый объект POU</div>
         <div class="create-pou-row">
@@ -159,13 +165,6 @@
           <button class="primary" onclick="compileAndReload()">▶ Compile & Online Change</button>
         </div>
       </div>
-            <div id="visual-builder" style="display:none; padding:10px; background:#121b2b; border-bottom:1px solid var(--border); font-size:12px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-          <b id="vis-title" style="color:var(--accent)">Визуальный редактор IEC</b>
-          <div style="display:flex; gap:6px;" id="vis-actions"></div>
-        </div>
-        <div id="vis-content"></div>
-      </div>
       <textarea id="editor" spellcheck="false"></textarea>
       <div class="console" id="console">Готов к сборке (MatIEC → TinyCC → SharedArrayBuffer)...</div>
     </section>
@@ -192,38 +191,38 @@
       </div>
     </section>
 
-    <!-- 4. МОДБАС TCP И ПОЛЕВОЙ СТЕНД -->
+    <!-- 4. УПРАВЛЕНИЕ РАНТАЙМОМ -->
     <section class="pane">
       <div class="pane-head">
-        <span>Modbus TCP (:5020)</span>
-        <button onclick="sysAction('saveRetain')">💾 RETAIN</button>
+        <span>Управление Runtime</span>
+        <button onclick="sysAction('saveRetain')" title="Сохранить RETAIN на диск">💾 RETAIN</button>
       </div>
       <div class="scroll">
         <div class="card">
-          <h4>Стенд: Насосная станция</h4>
-          <div style="font-size:11.5px;">Уровень в баке (HR0..1 REAL):</div>
-          <div class="tank">
-            <div class="tank-fill" id="p-level-bar" style="width:35%"></div>
-            <div class="tank-label" id="p-level-txt">35.0 %</div>
+          <h4>Жизненный цикл ПЛК</h4>
+          <div class="rt-status-row">
+            <span style="color:var(--muted);">Состояние:</span>
+            <span id="rt-state-badge" class="rt-pill rt-stopped">STOPPED</span>
           </div>
-          <div style="font-size:11.5px; display:flex; justify-content:space-between; margin-top:6px;">
-            <span>Темп.: <b id="p-temp">24.5 °C</b></span>
-            <span>Насос: <b id="p-pump">OFF</b></span>
-          </div>
-          <div class="row-btns">
-            <button class="primary" onmousedown="setPlant({startBtn:true})" onmouseup="setPlant({startBtn:false})">START</button>
-            <button class="warn" onmousedown="setPlant({stopBtn:true})" onmouseup="setPlant({stopBtn:false})">STOP</button>
-            <button id="btn-fault" onclick="toggleFault()">Авария: OFF</button>
-            <button onclick="setPlant({waterLevel:15})">Слить (15%)</button>
+          <div class="rt-grid">
+            <button id="btn-rt-pause" class="warn" onclick="runtimeAction('pause')">⏸ Пауза</button>
+            <button id="btn-rt-resume" class="primary" onclick="runtimeAction('resume')">▶ Возобновить</button>
+            <button id="btn-rt-restart" class="info" onclick="runtimeAction('restart')">↻ Перезагрузить</button>
+            <button id="btn-rt-stop" class="danger" onclick="runtimeAction('stop')">⏹ Остановить</button>
           </div>
         </div>
 
         <div class="card">
-          <h4>Регистры Modbus TCP</h4>
-          <div style="font-family:monospace; font-size:10.5px; line-height:1.65;">
-            <div><b>FC02 DI [0..7]:</b> <span id="mb-di">-</span></div>
-            <div><b>FC01 Coils [0..7]:</b> <span id="mb-coils">-</span></div>
-            <div><b>FC03 HR [0..7]:</b> <span id="mb-hr">-</span></div>
+          <h4>Метрики цикла C-потока</h4>
+          <div class="rt-meta">
+            <div><span>Период цикла:</span><b id="rt-target">10000 µs</b></div>
+            <div><span>Последний скан:</span><b id="rt-last-scan">0 µs</b></div>
+            <div><span>Пиковый скан:</span><b id="rt-max-scan">0 µs</b></div>
+            <div><span>Джиттер ОС:</span><b id="rt-jitter">0 µs</b></div>
+            <div><span>Overruns:</span><b id="rt-overruns">0</b></div>
+          </div>
+          <div style="margin-top:8px;">
+            <button style="width:100%;" onclick="sysAction('resetMaxScan')">Сбросить пик Max Scan</button>
           </div>
         </div>
       </div>
@@ -236,7 +235,6 @@
     let files = [];
     let currentFile = null;
     let structure = { programs: [], functionBlocks: [], functions: [], tasks: [] };
-    let faultState = false;
 
     function logMsg(text, color = '#94a3b8') {
       const el = document.getElementById('console');
@@ -286,8 +284,7 @@
       currentFile = null;
       await loadProjects();
       if (data.compileError) {
-        logMsg(`Ошибка сборки проекта [${name}]:
-${data.compileError}`, '#ef4444');
+        logMsg(`Ошибка сборки проекта [${name}]:\n${data.compileError}`, '#ef4444');
       } else {
         logMsg(`Выбран проект: projects/${name}/`, '#38bdf8');
       }
@@ -341,10 +338,10 @@ ${data.compileError}`, '#ef4444');
 
     function detectFileBadge(content, fileName) {
       const up = content.toUpperCase();
-      if (fileName === 'config.st' || /CONFIGURATION/.test(up)) return ['CFG', 't-cfg'];
-      if (/PROGRAM/.test(up)) return ['PRG', 't-prg'];
-      if (/FUNCTION_BLOCK/.test(up)) return ['FB', 't-fb'];
-      if (/FUNCTION/.test(up)) return ['FUN', 't-fun'];
+      if (fileName === 'config.st' || /\bCONFIGURATION\b/.test(up)) return ['CFG', 't-cfg'];
+      if (/\bPROGRAM\b/.test(up)) return ['PRG', 't-prg'];
+      if (/\bFUNCTION_BLOCK\b/.test(up)) return ['FB', 't-fb'];
+      if (/\bFUNCTION\b/.test(up)) return ['FUN', 't-fun'];
       return ['ST', 't-fb'];
     }
 
@@ -476,8 +473,7 @@ ${data.compileError}`, '#ef4444');
         await loadFiles();
         logMsg('[OK] ' + data.log, '#22c55e');
       } else {
-        logMsg('[ОШИБКА КОМПИЛЯЦИИ]'
- + data.error, '#ef4444');
+        logMsg('[ОШИБКА КОМПИЛЯЦИИ]\n' + data.error, '#ef4444');
       }
     }
 
@@ -505,19 +501,24 @@ ${data.compileError}`, '#ef4444');
       });
     }
 
-    async function setPlant(patch) {
-      await fetch('/api/plant', {
+    async function runtimeAction(action) {
+      const res = await fetch('/api/runtime', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch)
+        body: JSON.stringify({ action })
       });
-    }
-
-    async function toggleFault() {
-      faultState = !faultState;
-      document.getElementById('btn-fault').textContent = `Авария: ${faultState ? 'ON' : 'OFF'}`;
-      document.getElementById('btn-fault').className = faultState ? 'danger' : '';
-      await setPlant({ faultSensor: faultState });
+      const data = await res.json();
+      if (!data.ok) {
+        logMsg(`[Runtime] Ошибка (${action}): ${data.error}`, '#ef4444');
+        return;
+      }
+      const labels = {
+        pause: 'Рантайм приостановлен (plc_pause)',
+        resume: 'Рантайм возобновлён (plc_resume)',
+        restart: 'Рантайм перезагружен',
+        stop: 'Рантайм остановлен (plc_stop)'
+      };
+      logMsg(`[Runtime] ${labels[action] || action}`, '#38bdf8');
     }
 
     async function sysAction(action) {
@@ -528,19 +529,60 @@ ${data.compileError}`, '#ef4444');
       });
     }
 
+    function updateRuntimeControls(isRunning, isPaused) {
+      const badge = document.getElementById('rt-state-badge');
+      const btnPause = document.getElementById('btn-rt-pause');
+      const btnResume = document.getElementById('btn-rt-resume');
+      const btnRestart = document.getElementById('btn-rt-restart');
+      const btnStop = document.getElementById('btn-rt-stop');
+
+      if (!isRunning) {
+        badge.textContent = 'STOPPED';
+        badge.className = 'rt-pill rt-stopped';
+        btnPause.disabled = true;
+        btnResume.disabled = false;
+        btnRestart.disabled = false;
+        btnStop.disabled = true;
+      } else if (isPaused) {
+        badge.textContent = 'PAUSED';
+        badge.className = 'rt-pill rt-paused';
+        btnPause.disabled = true;
+        btnResume.disabled = false;
+        btnRestart.disabled = false;
+        btnStop.disabled = false;
+      } else {
+        badge.textContent = 'RUNNING';
+        badge.className = 'rt-pill rt-running';
+        btnPause.disabled = false;
+        btnResume.disabled = true;
+        btnRestart.disabled = false;
+        btnStop.disabled = false;
+      }
+    }
+
     const ws = new WebSocket(`ws://${location.host}`);
     ws.onmessage = (ev) => {
-      const { telemetry, variables, plant, modbus } = JSON.parse(ev.data);
+      const { isRunning, isPaused, telemetry, variables } = JSON.parse(ev.data);
 
-      document.getElementById('t-seq').textContent = telemetry.tickSeq;
-      document.getElementById('t-scan').textContent = telemetry.lastScanUs + ' µs';
-      document.getElementById('t-cpu').textContent = telemetry.cpuLoadPct + '%';
-      document.getElementById('t-jit').textContent = telemetry.lastJitterUs + ' µs';
-      document.getElementById('t-ovr').textContent = telemetry.overrunCount;
+      updateRuntimeControls(Boolean(isRunning), Boolean(isPaused));
+
+      if (telemetry) {
+        document.getElementById('t-seq').textContent = telemetry.tickSeq;
+        document.getElementById('t-scan').textContent = telemetry.lastScanUs + ' µs';
+        document.getElementById('t-cpu').textContent = telemetry.cpuLoadPct + '%';
+        document.getElementById('t-jit').textContent = telemetry.lastJitterUs + ' µs';
+        document.getElementById('t-ovr').textContent = telemetry.overrunCount;
+
+        document.getElementById('rt-target').textContent = telemetry.targetCycleUs + ' µs';
+        document.getElementById('rt-last-scan').textContent = telemetry.lastScanUs + ' µs';
+        document.getElementById('rt-max-scan').textContent = telemetry.maxScanUs + ' µs';
+        document.getElementById('rt-jitter').textContent = telemetry.lastJitterUs + ' µs';
+        document.getElementById('rt-overruns').textContent = telemetry.overrunCount;
+      }
 
       const q = document.getElementById('filter').value.toLowerCase();
       const tbody = document.getElementById('watch-body');
-      tbody.innerHTML = variables
+      tbody.innerHTML = (variables || [])
         .filter(v => v.name.toLowerCase().includes(q))
         .map(v => {
           const valHtml = v.iecType === 'BOOL'
@@ -559,16 +601,6 @@ ${data.compileError}`, '#ef4444');
             </td>
           </tr>`;
         }).join('');
-
-      document.getElementById('p-level-bar').style.width = plant.waterLevel.toFixed(1) + '%';
-      document.getElementById('p-level-txt').textContent = plant.waterLevel.toFixed(1) + ' %';
-      document.getElementById('p-temp').textContent = plant.temperature.toFixed(1) + ' °C';
-      document.getElementById('p-pump').textContent = plant.pumpRunning ? 'ON' : 'OFF';
-      document.getElementById('p-pump').style.color = plant.pumpRunning ? '#22c55e' : '#94a3b8';
-
-      document.getElementById('mb-di').textContent = modbus.discreteInputs.join(' ');
-      document.getElementById('mb-coils').textContent = modbus.coils.join(' ');
-      document.getElementById('mb-hr').textContent = modbus.holdingRegisters.join(', ');
     };
 
     onPouTypeChange();

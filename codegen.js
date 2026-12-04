@@ -17,55 +17,130 @@ const TYPE_MAP = {
     LREAL: { cType: 'double', size: 8, align: 8, read: 'getFloat64', write: 'setFloat64' },
 };
 
-function toCVariableExpr(iecPath) {
+const INTERNAL_FB_FIELDS = new Set(['EN', 'ENO', 'STATE', 'PREV_IN', 'CURRENT_TIME', 'START_TIME']);
+
+function splitInstanceAndField(iecPath) {
     const parts = iecPath.split('.');
-    if (parts.length === 2) return `${parts[0]}__${parts[1]}`;
+    if (parts.length === 2) {
+        return {
+            instVar: '',
+            fieldPath: `${parts[0]}__${parts[1]}`
+        };
+    }
     if (parts.length >= 4) {
         const res = parts[1];
         const inst = parts[2];
         const fieldPath = parts.slice(3).join('.');
-        return `${res}__${inst}.${fieldPath}`;
+        return {
+            instVar: `${res}__${inst}`,
+            fieldPath
+        };
     }
-    return iecPath.replace(/\./g, '__');
+    return {
+        instVar: '',
+        fieldPath: iecPath.replace(/\./g, '__')
+    };
+}
+
+function toCVariableExpr(iecPath) {
+    const { instVar, fieldPath } = splitInstanceAndField(iecPath);
+    return instVar ? `${instVar}.${fieldPath}` : fieldPath;
+}
+
+function coerceValue(field, rawValue) {
+    if (field.isBool) {
+        if (typeof rawValue === 'boolean') return rawValue ? 1 : 0;
+        if (typeof rawValue === 'string') {
+            const s = rawValue.trim().toLowerCase();
+            return (s === '1' || s === 'true' || s === 'on') ? 1 : 0;
+        }
+        return rawValue ? 1 : 0;
+    }
+    if (field.read === 'getFloat32' || field.read === 'getFloat64') {
+        const num = Number(rawValue);
+        return Number.isFinite(num) ? num : 0;
+    }
+    if (field.read === 'getBigInt64' || field.read === 'getBigUint64') {
+        return BigInt(rawValue || 0);
+    }
+    const num = Number(rawValue);
+    return Number.isFinite(num) ? Math.trunc(num) : 0;
 }
 
 function parseVariablesCsv(csvPath, retainVarNames = new Set()) {
     const content = fs.readFileSync(csvPath, 'utf-8');
-    const lines = content.split(/\r?\n/).filter(l => l.trim() && !l.startsWith('//'));
+    const lines = content.split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith('//'));
 
     const inputs = [];
     const outputs = [];
     const externStructs = new Map();
+    let fieldCounter = 0;
 
-    for (const line of lines) {
-        const cols = line.split(';');
-        if (cols.length < 5) continue;
+    const retainUpper = new Set(
+        Array.from(retainVarNames || []).map(n => String(n).trim().toUpperCase())
+    );
 
-        const fullPath = cols[1].trim();
-        const iecType = cols[2].trim().toUpperCase();
-        const varClass = cols[4].trim().toUpperCase();
+    for (const rawLine of lines) {
+        const trimmed = rawLine.trim();
+        if (/^\d+$/.test(trimmed)) {
+            continue;
+        }
+
+        const cols = rawLine.split(';').map(c => c.trim());
+        if (cols.length < 3) continue;
+
+        if (cols.length === 3 || (cols.length >= 4 && !cols[3] && !cols[4])) {
+            const instPath = cols[1].toUpperCase();
+            const pouType = cols[2].toUpperCase();
+            const parts = instPath.split('.');
+            if (parts.length === 3 && pouType) {
+                externStructs.set(`${parts[1]}__${parts[2]}`, pouType);
+            }
+            continue;
+        }
+
+        const kind = (cols[1] || '').toUpperCase();
+        const fullPath = (cols[2] || cols[3] || '').trim().toUpperCase();
+        const iecType = ((cols[5] || cols[4]) || '').trim().toUpperCase();
+
+        if (!fullPath) continue;
         const parts = fullPath.split('.');
 
-        // Определяем extern-структуры экземпляров программ
-        if (parts.length === 3 && !TYPE_MAP[iecType]) {
+        if (kind === 'FB' && parts.length === 3 && iecType) {
             externStructs.set(`${parts[1]}__${parts[2]}`, iecType);
             continue;
         }
 
-        if (parts.length > 4) continue;
+        if (kind !== 'VAR') continue;
 
         const typeInfo = TYPE_MAP[iecType];
         if (!typeInfo) continue;
 
-        const rawVarName = parts[parts.length - 1].toUpperCase();
-        const shortName = parts.slice(2).join('_') || rawVarName;
-        const cExpr = toCVariableExpr(fullPath);
-        const isRetain = retainVarNames.has(rawVarName);
+        const relParts = parts.slice(3);
+        if (relParts.length === 0) continue;
 
+        const leafName = relParts[relParts.length - 1];
+        if (relParts.length > 1 && INTERNAL_FB_FIELDS.has(leafName)) {
+            continue;
+        }
+
+        const shortName = relParts.join('_');
+        const cExpr = toCVariableExpr(fullPath);
+        const isRetain =
+            retainUpper.has(leafName) ||
+            retainUpper.has(shortName) ||
+            retainUpper.has(fullPath);
+
+        let varClass = 'VAR';
+        if (/^IN_/i.test(leafName)) varClass = 'IN';
+        else if (/^OUT_/i.test(leafName)) varClass = 'OUT';
+
+        const idx = fieldCounter++;
         const item = {
             name: shortName,
-            rawName: rawVarName,
-            cField: `var_${inputs.length + outputs.length}`,
+            rawName: leafName,
+            fullPath,
+            cField: `var_in_${idx}`,
             cExpr,
             iecType,
             varClass,
@@ -73,17 +148,14 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set()) {
             ...typeInfo
         };
 
-        // RETAIN-переменные должны поддерживаться и на запись (при восстановлении с диска),
-        // и на чтение (при периодическом сохранении на диск).
-        if (isRetain) {
+        if (isRetain || varClass === 'IN') {
             inputs.push(item);
-            outputs.push({ ...item, cField: `var_out_${inputs.length + outputs.length}` });
-        } else if (varClass === 'IN' || varClass === 'INOUT') {
-            inputs.push(item);
-            outputs.push({ ...item, cField: `var_out_${inputs.length + outputs.length}` });
-        } else if (varClass === 'OUT' || varClass === 'GLOBAL' || varClass === 'VAR') {
-            outputs.push(item);
         }
+
+        outputs.push({
+            ...item,
+            cField: `var_out_${idx}`
+        });
     }
 
     // Первые 32 байта — системный заголовок + диагностика
@@ -110,7 +182,15 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set()) {
         outputs: outputs.map(o => [o.name, o.iecType, o.offset])
     });
 
-    return { inputs, outputs, structFields, externStructs, totalSize, signature };
+    return {
+        inputs,
+        outputs,
+        allVars: outputs,
+        structFields,
+        externStructs,
+        totalSize,
+        signature
+    };
 }
 
 function generateCRuntime(meta, outputCPath, options = {}) {
@@ -125,14 +205,25 @@ function generateCRuntime(meta, outputCPath, options = {}) {
         .join('\n');
 
     const applyInputsCode = meta.inputs
-        .map(f => `                ${f.cExpr} = tmp_${f.cField};`)
+        .map(f => {
+            const { instVar, fieldPath } = splitInstanceAndField(f.fullPath || f.cExpr);
+            const prefix = instVar ? `${instVar}.` : '';
+            const valExpr = f.isBool ? `(tmp_${f.cField} ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))` : `tmp_${f.cField}`;
+            return `                __SET_VAR(${prefix},${fieldPath},,${valExpr});`;
+        })
         .join('\n');
 
     const writeOutputsCode = meta.outputs
-        .map(f => `        shm->${f.cField} = ${f.cExpr};`)
+        .map(f => {
+            const { instVar, fieldPath } = splitInstanceAndField(f.fullPath || f.cExpr);
+            const target = instVar ? `${instVar}.${fieldPath}` : fieldPath;
+            return f.isBool
+                ? `        shm->${f.cField} = (__GET_VAR(${target},) ? 1 : 0);`
+                : `        shm->${f.cField} = (${f.cType})__GET_VAR(${target},);`;
+        })
         .join('\n');
 
-    const cCode = `/* Автоматически сгенерировано SoftPLC Codegen v1.3 (RETAIN + Diagnostics + OnlineChange) */
+    const cCode = `/* Автоматически сгенерировано SoftPLC Codegen v1.4 (MatIEC __GET_VAR/__SET_VAR + RETAIN + Diagnostics) */
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -369,7 +460,6 @@ static void* thread_entry(void* arg) { run_plc_cycle_loop(); return NULL; }
 EXPORT void plc_init_only(void* shared_buffer_ptr) {
     shm = (SharedMemoryLayout*)shared_buffer_ptr;
     config_init__();
-    // Сразу применяем начальные входы / восстановленные RETAIN-значения до первого скана!
     int32_t dummy_seq = 0;
     apply_inputs_from_shm(&dummy_seq);
     write_outputs_to_shm();
@@ -441,14 +531,25 @@ function createMemoryBridge(meta) {
         sharedBuf,
         ctrlView,
         writeInputs(valuesObj) {
-            Atomics.add(ctrlView, 1, 1);
-            for (const field of meta.inputs) {
-                if (valuesObj[field.name] !== undefined) {
-                    const val = field.isBool ? (valuesObj[field.name] ? 1 : 0) : valuesObj[field.name];
-                    dataView[field.write](field.offset, val, true);
+            if (!valuesObj || typeof valuesObj !== 'object') return;
+            const targets = meta.allVars || meta.outputs || meta.inputs;
+            const mapByUpper = new Map(targets.map(f => [f.name.toUpperCase(), f]));
+
+            let wroteAny = false;
+            for (const [rawKey, rawVal] of Object.entries(valuesObj)) {
+                if (rawVal === undefined) continue;
+                const field = mapByUpper.get(String(rawKey).toUpperCase());
+                if (!field) continue;
+                if (!wroteAny) {
+                    Atomics.add(ctrlView, 1, 1);
+                    wroteAny = true;
                 }
+                const coerced = coerceValue(field, rawVal);
+                dataView[field.write](field.offset, coerced, true);
             }
-            Atomics.add(ctrlView, 1, 1);
+            if (wroteAny) {
+                Atomics.add(ctrlView, 1, 1);
+            }
         },
         readOutputs() {
             const result = {};
@@ -458,9 +559,6 @@ function createMemoryBridge(meta) {
             }
             return result;
         },
-        /**
-         * Извлекает только энергонезависимые (RETAIN) переменные для сохранения на диск
-         */
         readRetainSnapshot() {
             const retainObj = {};
             for (const field of meta.outputs) {

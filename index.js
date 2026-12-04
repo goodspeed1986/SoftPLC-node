@@ -112,6 +112,7 @@ class SoftPlcEngine {
         this.meta = null;
         this.bridge = null;
         this.isRunning = false;
+        this.isPaused = false;
         this.onCycleCallback = null;
         this.onOverrunCallback = null;
         this._buildVersion = 0;
@@ -252,6 +253,7 @@ class SoftPlcEngine {
 
         this.fns.plc_start(Buffer.from(this.bridge.sab), 0);
         this.isRunning = true;
+        this.isPaused = false;
 
         this.retainManager.startAutoSave(() => this.bridge.readRetainSnapshot());
         this._startListenerLoop();
@@ -329,7 +331,7 @@ class SoftPlcEngine {
             if (process.platform === 'win32') {
                 await new Promise((resolve) => this.fns.plc_wait_win.async(resolve));
             } else {
-                const res = Atomics.waitAsync(this.bridge.ctrlView, 0, lastOutSeq);
+                const res = Atomics.waitAsync(this.bridge.ctrlView, 0, lastOutSeq, 50);
                 if (res.async) await res.value;
             }
 
@@ -354,6 +356,7 @@ class SoftPlcEngine {
     stop() {
         if (!this.isRunning) return;
         this.isRunning = false;
+        this.isPaused = false;
         this.retainManager.stopAutoSave();
 
         if (this.fns) {
@@ -363,6 +366,22 @@ class SoftPlcEngine {
             this.fns.plc_stop();
         }
         if (this.lib) this.lib.unload();
+    }
+
+    pause() {
+        if (!this.isRunning || this.isPaused) return;
+        if (this.fns && typeof this.fns.plc_pause === 'function') {
+            this.fns.plc_pause();
+        }
+        this.isPaused = true;
+    }
+
+    resume() {
+        if (!this.isRunning || !this.isPaused) return;
+        if (this.fns && typeof this.fns.plc_resume === 'function') {
+            this.fns.plc_resume();
+        }
+        this.isPaused = false;
     }
 }
 

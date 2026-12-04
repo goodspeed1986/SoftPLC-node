@@ -10,7 +10,11 @@ PROGRAM PRG_Conveyor
     END_VAR
     VAR
         Running     : BOOL := FALSE;
+CNT: INT:=0;
+CNT1: UINT:=0;
     END_VAR
+CNT:=CNT+1;
+CNT1:=CNT1+2;
     IF IN_Fault OR IN_StopBtn THEN
         Running := FALSE;
     ELSIF IN_StartBtn THEN

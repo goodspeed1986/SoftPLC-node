@@ -5,12 +5,16 @@ void PRG_CONVEYOR_init__(PRG_CONVEYOR *data__, BOOL retain) {
   __INIT_VAR(data__->OUT_MOTOR,__BOOL_LITERAL(FALSE),retain)
   __INIT_VAR(data__->OUT_ALARM,__BOOL_LITERAL(FALSE),retain)
   __INIT_VAR(data__->RUNNING,__BOOL_LITERAL(FALSE),retain)
+  __INIT_VAR(data__->CNT,0,retain)
+  __INIT_VAR(data__->CNT1,0,retain)
 }
 
 // Code part
 void PRG_CONVEYOR_body__(PRG_CONVEYOR *data__) {
   // Initialise TEMP variables
 
+  __SET_VAR(data__->,CNT,,(__GET_VAR(data__->CNT,) + 1));
+  __SET_VAR(data__->,CNT1,,(__GET_VAR(data__->CNT1,) + 2));
   if ((__GET_VAR(data__->IN_FAULT,) || __GET_VAR(data__->IN_STOPBTN,))) {
     __SET_VAR(data__->,RUNNING,,__BOOL_LITERAL(FALSE));
   } else if (__GET_VAR(data__->IN_STARTBTN,)) {
