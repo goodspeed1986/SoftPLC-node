@@ -605,12 +605,16 @@ END_${upperType}
                 return sendJson(res, 400, { ok: false, error: `Неизвестное действие рантайма: ${action}` });
             }
 
-            return sendJson(res, 200, {
+            const runtimeState = {
                 ok: true,
                 action,
                 isRunning: Boolean(engine.isRunning),
                 isPaused: Boolean(engine.isPaused)
-            });
+            };
+            // Сразу пушим статус в WebSocket: при паузе циклы не идут,
+            // иначе UI так и останется в RUNNING без isPaused.
+            broadcastState();
+            return sendJson(res, 200, runtimeState);
         }
 
         const filePath = path.join(PUBLIC_DIR, url.pathname === '/' ? 'index.html' : url.pathname);
@@ -680,6 +684,7 @@ function handleCycleCompleted(outputs, diag) {
     const packet = JSON.stringify({
         activeProject,
         isRunning: Boolean(engine.isRunning),
+        isPaused: Boolean(engine.isPaused),
         telemetry: diag,
         variables,
         plant: modbus.plant,
@@ -803,6 +808,7 @@ function broadcastState() {
     }
     modbus.start();
     watchPlcCycles();
+    setInterval(() => broadcastState(), 250);
     server.listen(PORT, () => {
         console.log(`[Web-IDE v1.7 IEC Multi-Lang (ST/SFC/FBD/IL/LD)] Открыто: http://localhost:${PORT}`);
     });

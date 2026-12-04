@@ -512,6 +512,10 @@
         logMsg(`[Runtime] Ошибка (${action}): ${data.error}`, '#ef4444');
         return;
       }
+      // Сразу обновляем UI из ответа API (не ждём WS — при pause циклы не идут)
+      if (typeof data.isRunning === 'boolean' || typeof data.isPaused === 'boolean') {
+        updateRuntimeControls(Boolean(data.isRunning), Boolean(data.isPaused));
+      }
       const labels = {
         pause: 'Рантайм приостановлен (plc_pause)',
         resume: 'Рантайм возобновлён (plc_resume)',
@@ -520,7 +524,7 @@
       };
       logMsg(`[Runtime] ${labels[action] || action}`, '#38bdf8');
     }
-
+    
     async function sysAction(action) {
       await fetch('/api/system', {
         method: 'POST',

@@ -1,4 +1,7 @@
 /* Автоматически сгенерировано SoftPLC Codegen v1.4 (MatIEC __GET_VAR/__SET_VAR + RETAIN + Diagnostics) */
+    #if !defined(_WIN32) && !defined(__APPLE__)
+#define _GNU_SOURCE
+#endif
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -23,20 +26,28 @@
     #define WIN32_LEAN_AND_MEAN
     #include <windows.h>
     #define EXPORT __declspec(dllexport)
+    static SRWLOCK shm_mutex = SRWLOCK_INIT;
+    #define SHM_LOCK() AcquireSRWLockExclusive(&shm_mutex)
+    #define SHM_UNLOCK() ReleaseSRWLockExclusive(&shm_mutex)
 #elif defined(__APPLE__)
     #include <pthread.h>
     #include <time.h>
     #include <unistd.h>
     #include <mach/mach_time.h>
+    #include <sched.h>
     #define EXPORT __attribute__((visibility("default")))
+    static pthread_mutex_t shm_mutex = PTHREAD_MUTEX_INITIALIZER;
+    #define SHM_LOCK() pthread_mutex_lock(&shm_mutex)
+    #define SHM_UNLOCK() pthread_mutex_unlock(&shm_mutex)
 #else
-    #define _GNU_SOURCE
     #include <pthread.h>
     #include <time.h>
     #include <unistd.h>
-    #include <sys/syscall.h>
-    #include <linux/futex.h>
+    #include <sched.h>
     #define EXPORT __attribute__((visibility("default")))
+    static pthread_mutex_t shm_mutex = PTHREAD_MUTEX_INITIALIZER;
+    #define SHM_LOCK() pthread_mutex_lock(&shm_mutex)
+    #define SHM_UNLOCK() pthread_mutex_unlock(&shm_mutex)
 #endif
 
 extern void config_init__(void);
@@ -48,8 +59,8 @@ extern PRG_CONVEYOR STD_RESSOURCE__MAININST;
 
 #pragma pack(push, 1)
 typedef struct {
-    volatile int32_t out_seq;        // 0..3
-    volatile int32_t in_seq;         // 4..7
+    volatile uint32_t out_seq;        // 0..3
+    volatile uint32_t in_seq;         // 4..7
     volatile uint32_t last_scan_us;  // 8..11
     volatile uint32_t max_scan_us;   // 12..15
     volatile uint32_t overrun_count; // 16..19
@@ -75,40 +86,19 @@ static SharedMemoryLayout* shm = NULL;
 static volatile bool is_running = false;
 static volatile bool is_paused = false;
 static volatile bool thread_ack_paused = false;
+static bool thread_started = false;
 static unsigned long current_tick = 0;
 
 #ifdef _WIN32
     static HANDLE plc_thread = NULL;
-    static HANDLE win_wake_event = NULL;
 #else
     static pthread_t plc_thread;
 #endif
 
-static inline int32_t atomic_load_acq(volatile int32_t* ptr) {
-    int32_t val = *ptr;
-    __asm__ volatile("" ::: "memory");
-    return val;
-}
-static inline int32_t atomic_add_rel(volatile int32_t* ptr, int32_t val) {
-    __asm__ volatile("" ::: "memory");
-    int32_t prev = *ptr;
-    *ptr = prev + val;
-    __asm__ volatile("" ::: "memory");
-    return prev;
-}
-static inline void memory_barrier(void) {
-    __asm__ volatile("" ::: "memory");
-}
-
-static inline void wake_js_listener(void) {
-#ifdef _WIN32
-    if (win_wake_event) SetEvent(win_wake_event);
-#elif defined(__APPLE__)
-    (void)0;
-#else
-    syscall(SYS_futex, (int*)&shm->out_seq, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
-#endif
-}
+/* Единственная точка синхронизации C-потока ПЛК и Node.js.
+   Не используем volatile/asm как замену межпоточной синхронизации. */
+EXPORT void plc_shm_lock(void) { SHM_LOCK(); }
+EXPORT void plc_shm_unlock(void) { SHM_UNLOCK(); }
 
 static inline uint64_t get_monotonic_ns(void) {
 #ifdef _WIN32
@@ -129,24 +119,32 @@ static inline uint64_t get_monotonic_ns(void) {
 #endif
 }
 
-static void apply_inputs_from_shm(int32_t* last_in_seq) {
-    int32_t seq1 = atomic_load_acq(&shm->in_seq);
-    if ((seq1 & 1) == 0 && seq1 != *last_in_seq) {
-            uint8_t tmp_var_in_0 = shm->var_in_0;
-            uint8_t tmp_var_in_1 = shm->var_in_1;
-            uint8_t tmp_var_in_2 = shm->var_in_2;
-        memory_barrier();
-        int32_t seq2 = atomic_load_acq(&shm->in_seq);
-        if (seq1 == seq2) {
+static void apply_inputs_from_shm(uint32_t* last_in_seq) {
+    uint8_t tmp_var_in_0 = (uint8_t)0;
+    uint8_t tmp_var_in_1 = (uint8_t)0;
+    uint8_t tmp_var_in_2 = (uint8_t)0;
+    uint32_t seq = 0;
+    bool changed = false;
+    SHM_LOCK();
+    seq = shm->in_seq;
+    if ((seq & 1) == 0 && seq != *last_in_seq) {
+        tmp_var_in_0 = shm->var_in_0;
+        tmp_var_in_1 = shm->var_in_1;
+        tmp_var_in_2 = shm->var_in_2;
+        changed = true;
+    }
+    SHM_UNLOCK();
+
+    if (changed) {
                 __SET_VAR(STD_RESSOURCE__MAININST.,IN_STARTBTN,,(tmp_var_in_0 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
                 __SET_VAR(STD_RESSOURCE__MAININST.,IN_STOPBTN,,(tmp_var_in_1 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
                 __SET_VAR(STD_RESSOURCE__MAININST.,IN_FAULT,,(tmp_var_in_2 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
-            *last_in_seq = seq1;
-        }
+        *last_in_seq = seq;
     }
 }
 
 static void write_outputs_to_shm(void) {
+    SHM_LOCK();
         shm->var_out_0 = (__GET_VAR(STD_RESSOURCE__MAININST.IN_STARTBTN,) ? 1 : 0);
         shm->var_out_1 = (__GET_VAR(STD_RESSOURCE__MAININST.IN_STOPBTN,) ? 1 : 0);
         shm->var_out_2 = (__GET_VAR(STD_RESSOURCE__MAININST.IN_FAULT,) ? 1 : 0);
@@ -155,18 +153,26 @@ static void write_outputs_to_shm(void) {
         shm->var_out_5 = (__GET_VAR(STD_RESSOURCE__MAININST.RUNNING,) ? 1 : 0);
         shm->var_out_6 = (int16_t)__GET_VAR(STD_RESSOURCE__MAININST.CNT,);
         shm->var_out_7 = (uint16_t)__GET_VAR(STD_RESSOURCE__MAININST.CNT1,);
+    SHM_UNLOCK();
 }
 
 static void run_plc_cycle_loop(void) {
     uint64_t cycle_ns = (common_ticktime__ > 0) ? common_ticktime__ : 10000000ULL;
+    SHM_LOCK();
     shm->target_cycle_us = (uint32_t)(cycle_ns / 1000ULL);
+    SHM_UNLOCK();
 
     uint64_t next_tick_ns = get_monotonic_ns();
-    int32_t last_in_seq = 0;
+    uint32_t last_in_seq = 0;
 
-    while (is_running) {
-        if (is_paused) {
-            thread_ack_paused = true;
+    while (1) {
+        SHM_LOCK();
+        bool running_now = is_running;
+        bool paused_now = is_paused;
+        thread_ack_paused = paused_now;
+        SHM_UNLOCK();
+        if (!running_now) break;
+        if (paused_now) {
 #ifdef _WIN32
             Sleep(1);
 #else
@@ -175,15 +181,14 @@ static void run_plc_cycle_loop(void) {
             next_tick_ns = get_monotonic_ns();
             continue;
         }
-        thread_ack_paused = false;
-
         uint64_t scan_start_ns = get_monotonic_ns();
+        SHM_LOCK();
         shm->last_jitter_us = (int32_t)((int64_t)(scan_start_ns - next_tick_ns) / 1000LL);
-
-        if (shm->cmd_flags & 1) {
+        if (shm->cmd_flags & 1U) {
             shm->max_scan_us = 0;
             shm->cmd_flags &= ~1U;
         }
+        SHM_UNLOCK();
 
         // 1. Читаем входы и восстановленные RETAIN-значения из SharedArrayBuffer
         apply_inputs_from_shm(&last_in_seq);
@@ -203,6 +208,7 @@ static void run_plc_cycle_loop(void) {
         uint64_t elapsed_ns = scan_end_ns - scan_start_ns;
         uint32_t elapsed_us = (uint32_t)(elapsed_ns / 1000ULL);
 
+        SHM_LOCK();
         shm->last_scan_us = elapsed_us;
         if (elapsed_us > shm->max_scan_us) {
             shm->max_scan_us = elapsed_us;
@@ -210,10 +216,8 @@ static void run_plc_cycle_loop(void) {
         if (elapsed_ns > cycle_ns) {
             shm->overrun_count++;
         }
-
-        // 6. Сигнал Node.js
-        atomic_add_rel(&shm->out_seq, 1);
-        wake_js_listener();
+        shm->out_seq++;
+        SHM_UNLOCK();
 
         // 7. Планирование следующего такта
         next_tick_ns += cycle_ns;
@@ -247,9 +251,6 @@ static void run_plc_cycle_loop(void) {
 
 #ifdef _WIN32
 static DWORD WINAPI thread_entry(LPVOID arg) { run_plc_cycle_loop(); return 0; }
-EXPORT void plc_wait_next_cycle_win(void) {
-    if (win_wake_event) WaitForSingleObject(win_wake_event, 100);
-}
 #else
 static void* thread_entry(void* arg) { run_plc_cycle_loop(); return NULL; }
 #endif
@@ -257,30 +258,52 @@ static void* thread_entry(void* arg) { run_plc_cycle_loop(); return NULL; }
 EXPORT void plc_init_only(void* shared_buffer_ptr) {
     shm = (SharedMemoryLayout*)shared_buffer_ptr;
     config_init__();
-    int32_t dummy_seq = 0;
+    uint32_t dummy_seq = 0;
     apply_inputs_from_shm(&dummy_seq);
     write_outputs_to_shm();
 }
 
 EXPORT void plc_start(void* shared_buffer_ptr, unsigned long start_tick) {
-    if (is_running || !shared_buffer_ptr) return;
-    current_tick = start_tick;
-    plc_init_only(shared_buffer_ptr);
+    if (!shared_buffer_ptr) return;
+    SHM_LOCK();
+    if (is_running) { SHM_UNLOCK(); return; }
     is_running = true;
     is_paused = false;
+    thread_ack_paused = false;
+    SHM_UNLOCK();
+    current_tick = start_tick;
+    plc_init_only(shared_buffer_ptr);
 #ifdef _WIN32
-    win_wake_event = CreateEvent(NULL, FALSE, FALSE, NULL);
     plc_thread = CreateThread(NULL, 0, thread_entry, NULL, 0, NULL);
-    SetThreadPriority(plc_thread, THREAD_PRIORITY_HIGHEST);
+    if (plc_thread) {
+        thread_started = true;
+        SetThreadPriority(plc_thread, THREAD_PRIORITY_HIGHEST);
+    } else {
+        SHM_LOCK();
+        is_running = false;
+        SHM_UNLOCK();
+    }
 #else
-    pthread_create(&plc_thread, NULL, thread_entry, NULL);
+    if (pthread_create(&plc_thread, NULL, thread_entry, NULL) == 0) {
+        thread_started = true;
+    } else {
+        SHM_LOCK();
+        is_running = false;
+        SHM_UNLOCK();
+    }
 #endif
 }
 
 EXPORT void plc_pause(void) {
-    if (!is_running) return;
+    SHM_LOCK();
+    if (!is_running) { SHM_UNLOCK(); return; }
     is_paused = true;
-    while (!thread_ack_paused) {
+    SHM_UNLOCK();
+    for (;;) {
+        SHM_LOCK();
+        bool acknowledged = thread_ack_paused;
+        SHM_UNLOCK();
+        if (acknowledged) break;
 #ifdef _WIN32
         Sleep(0);
 #else
@@ -290,7 +313,9 @@ EXPORT void plc_pause(void) {
 }
 
 EXPORT void plc_resume(void) {
+    SHM_LOCK();
     is_paused = false;
+    SHM_UNLOCK();
 }
 
 EXPORT unsigned long plc_get_tick(void) {
@@ -298,17 +323,20 @@ EXPORT unsigned long plc_get_tick(void) {
 }
 
 EXPORT void plc_stop(void) {
-    if (!is_running) return;
+    SHM_LOCK();
+    if (!is_running) { SHM_UNLOCK(); return; }
     is_running = false;
     is_paused = false;
+    SHM_UNLOCK();
 #ifdef _WIN32
-    if (win_wake_event) SetEvent(win_wake_event);
-    WaitForSingleObject(plc_thread, INFINITE);
-    CloseHandle(plc_thread);
-    CloseHandle(win_wake_event);
-    win_wake_event = NULL;
+    if (thread_started && plc_thread) {
+        WaitForSingleObject(plc_thread, INFINITE);
+        CloseHandle(plc_thread);
+        plc_thread = NULL;
+    }
 #else
-    pthread_join(plc_thread, NULL);
+    if (thread_started) pthread_join(plc_thread, NULL);
 #endif
+    thread_started = false;
     shm = NULL;
 }

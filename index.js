@@ -146,7 +146,8 @@ class SoftPlcEngine {
             );
         }
 
-        this._cleanCurrentProjectBuildDir();
+        // Не удаляем workDir целиком: там может находиться загруженная DLL/.so.
+        // Выходные библиотеки версионируются, старую удаляем только после stop().
         const bundleInfo = bundleStProject(projectDir, bundlePath);
 
         try {
@@ -217,7 +218,8 @@ class SoftPlcEngine {
                 plc_resume: lib.func('void plc_resume()'),
                 plc_get_tick: lib.func('unsigned long plc_get_tick()'),
                 plc_stop: lib.func('void plc_stop()'),
-                plc_wait_win: process.platform === 'win32' ? lib.func('void plc_wait_next_cycle_win()') : null
+                                plc_shm_lock: lib.func('void plc_shm_lock()'),
+                plc_shm_unlock: lib.func('void plc_shm_unlock()')
             }
         };
     }
@@ -241,9 +243,9 @@ class SoftPlcEngine {
         const { lib, fns } = this._bindLibrary(outLibPath);
 
         this.meta = meta;
-        this.bridge = createMemoryBridge(meta);
         this.lib = lib;
         this.fns = fns;
+        this.bridge = createMemoryBridge(meta, fns);
 
         const savedRetain = this.retainManager.load();
         if (Object.keys(savedRetain).length > 0) {
@@ -251,7 +253,7 @@ class SoftPlcEngine {
             console.log('[Retain] Восстановлены энергонезависимые переменные:', savedRetain);
         }
 
-        this.fns.plc_start(Buffer.from(this.bridge.sab), 0);
+        this.fns.plc_start(this.bridge.sharedBuf, 0);
         this.isRunning = true;
         this.isPaused = false;
 
@@ -284,7 +286,9 @@ class SoftPlcEngine {
             this.lib = newLib;
             this.fns = newFns;
             this.meta = newMeta;
-            this.fns.plc_start(Buffer.from(this.bridge.sab), savedTick);
+            this.bridge = createMemoryBridge(newMeta, newFns, this.bridge.sab);
+            this.fns.plc_start(this.bridge.sharedBuf, savedTick);
+            this.isPaused = false;
 
             return { mode: 'hot_swap_zero_downtime', tick: savedTick };
         } else {
@@ -294,14 +298,15 @@ class SoftPlcEngine {
             this.fns.plc_stop();
             this.lib.unload();
 
-            const newBridge = createMemoryBridge(newMeta);
+            const newBridge = createMemoryBridge(newMeta, newFns);
             newBridge.writeInputs(oldState);
 
             this.lib = newLib;
             this.fns = newFns;
             this.meta = newMeta;
             this.bridge = newBridge;
-            this.fns.plc_start(this.bridge.sab, savedTick);
+            this.fns.plc_start(this.bridge.sharedBuf, savedTick);
+            this.isPaused = false;
 
             return { mode: 'state_migrated', tick: savedTick };
         }
@@ -324,24 +329,18 @@ class SoftPlcEngine {
     }
 
     async _startListenerLoop() {
-        let lastOutSeq = Atomics.load(this.bridge.ctrlView, 0);
+        let lastOutSeq = this.bridge.readDiagnostics().outSeq;
         let lastOverruns = 0;
 
         while (this.isRunning) {
-            if (process.platform === 'win32') {
-                await new Promise((resolve) => this.fns.plc_wait_win.async(resolve));
-            } else {
-                const res = Atomics.waitAsync(this.bridge.ctrlView, 0, lastOutSeq, 50);
-                if (res.async) await res.value;
-            }
-
-            if (!this.isRunning) break;
-
-            const currentSeq = Atomics.load(this.bridge.ctrlView, 0);
-            if (currentSeq === lastOutSeq) continue;
-            lastOutSeq = currentSeq;
+            // Polling вместо Atomics.waitAsync/futex. Полезные данные защищает native mutex.
+            await new Promise(resolve => setTimeout(resolve, 10));
+            if (!this.isRunning || !this.bridge) break;
 
             const diag = this.bridge.readDiagnostics();
+            if (diag.outSeq === lastOutSeq) continue;
+            lastOutSeq = diag.outSeq;
+
             if (diag.overrunCount > lastOverruns) {
                 lastOverruns = diag.overrunCount;
                 if (this.onOverrunCallback) this.onOverrunCallback(diag);
