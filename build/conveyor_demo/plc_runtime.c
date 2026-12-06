@@ -66,7 +66,7 @@ typedef struct {
     volatile uint32_t overrun_count; // 16..19
     volatile uint32_t target_cycle_us;// 20..23
     volatile int32_t last_jitter_us; // 24..27
-    volatile uint32_t cmd_flags;     // 28..31: bit 0 = reset max_scan_us
+    volatile uint32_t cmd_flags;     // bit 0 = reset max_scan_us; bit 1 = staged state restore
     uint8_t var_in_0; // IN_STARTBTN (BOOL) @ 32
     uint8_t var_in_1; // IN_STOPBTN (BOOL) @ 33
     uint8_t var_in_2; // IN_FAULT (BOOL) @ 34
@@ -154,6 +154,44 @@ static void write_outputs_to_shm(void) {
         shm->var_out_6 = (int16_t)__GET_VAR(STD_RESSOURCE__MAININST.CNT,);
         shm->var_out_7 = (uint16_t)__GET_VAR(STD_RESSOURCE__MAININST.CNT1,);
     SHM_UNLOCK();
+}
+
+/* Consume a staged scalar state snapshot once, after config_init__. */
+static void apply_state_from_shm(void) {
+    uint8_t state_var_out_0 = (uint8_t)0;
+    uint8_t state_var_out_1 = (uint8_t)0;
+    uint8_t state_var_out_2 = (uint8_t)0;
+    uint8_t state_var_out_3 = (uint8_t)0;
+    uint8_t state_var_out_4 = (uint8_t)0;
+    uint8_t state_var_out_5 = (uint8_t)0;
+    int16_t state_var_out_6 = (int16_t)0;
+    uint16_t state_var_out_7 = (uint16_t)0;
+    bool restore = false;
+    SHM_LOCK();
+    restore = (shm->cmd_flags & 2U) != 0;
+    if (restore) {
+        state_var_out_0 = shm->var_out_0;
+        state_var_out_1 = shm->var_out_1;
+        state_var_out_2 = shm->var_out_2;
+        state_var_out_3 = shm->var_out_3;
+        state_var_out_4 = shm->var_out_4;
+        state_var_out_5 = shm->var_out_5;
+        state_var_out_6 = shm->var_out_6;
+        state_var_out_7 = shm->var_out_7;
+        shm->cmd_flags &= ~2U;
+    }
+    SHM_UNLOCK();
+
+    if (restore) {
+        __SET_VAR(STD_RESSOURCE__MAININST.,IN_STARTBTN,,(state_var_out_0 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
+        __SET_VAR(STD_RESSOURCE__MAININST.,IN_STOPBTN,,(state_var_out_1 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
+        __SET_VAR(STD_RESSOURCE__MAININST.,IN_FAULT,,(state_var_out_2 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
+        __SET_VAR(STD_RESSOURCE__MAININST.,OUT_MOTOR,,(state_var_out_3 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
+        __SET_VAR(STD_RESSOURCE__MAININST.,OUT_ALARM,,(state_var_out_4 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
+        __SET_VAR(STD_RESSOURCE__MAININST.,RUNNING,,(state_var_out_5 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
+        __SET_VAR(STD_RESSOURCE__MAININST.,CNT,,state_var_out_6);
+        __SET_VAR(STD_RESSOURCE__MAININST.,CNT1,,state_var_out_7);
+    }
 }
 
 static void run_plc_cycle_loop(void) {
@@ -260,6 +298,7 @@ EXPORT void plc_init_only(void* shared_buffer_ptr) {
     config_init__();
     uint32_t dummy_seq = 0;
     apply_inputs_from_shm(&dummy_seq);
+    apply_state_from_shm();
     write_outputs_to_shm();
 }
 

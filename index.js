@@ -262,9 +262,9 @@ class SoftPlcEngine {
     }
 
     /**
-     * Online Change без остановки процесса.
-     * - sameMemoryLayout → hot-swap (zero downtime)
-     * - иначе → state migration с переносом значений
+     * Online Change с остановкой native scan-потока.
+     * Переносит скалярные IEC VAR из VARIABLES.csv по полному IEC-пути и типу.
+     * Скрытое состояние FB/таймеров этим механизмом не переносится.
      */
     onlineUpdate(projectDir) {
         if (!this.isRunning) {
@@ -275,41 +275,40 @@ class SoftPlcEngine {
         const { outLibPath: newLibPath, meta: newMeta } = this.compileProject(projectDir);
         const { lib: newLib, fns: newFns } = this._bindLibrary(newLibPath);
 
+        // plc_pause() возвращается после подтверждения паузы scan-потока.
+        this.fns.plc_pause();
+        const savedTick = this.fns.plc_get_tick();
+        const stateSnapshot = this.bridge.readStateSnapshot();
+
+        this.fns.plc_stop();
+        this.lib.unload();
+
         const sameMemoryLayout = (this.meta.signature === newMeta.signature);
+        const newBridge = createMemoryBridge(
+            newMeta,
+            newFns,
+            sameMemoryLayout ? this.bridge.sab : null
+        );
+        const migration = newBridge.writeStateSnapshot(stateSnapshot);
 
-        if (sameMemoryLayout) {
-            this.fns.plc_pause();
-            const savedTick = this.fns.plc_get_tick();
-            this.fns.plc_stop();
-            this.lib.unload();
+        this.lib = newLib;
+        this.fns = newFns;
+        this.meta = newMeta;
+        this.bridge = newBridge;
 
-            this.lib = newLib;
-            this.fns = newFns;
-            this.meta = newMeta;
-            this.bridge = createMemoryBridge(newMeta, newFns, this.bridge.sab);
-            this.fns.plc_start(this.bridge.sharedBuf, savedTick);
-            this.isPaused = false;
+        // plc_init_only() calls config_init__(), then consumes staged state
+        // before the new native scan thread starts.
+        this.fns.plc_start(this.bridge.sharedBuf, savedTick);
+        this.isPaused = false;
 
-            return { mode: 'hot_swap_zero_downtime', tick: savedTick };
-        } else {
-            this.fns.plc_pause();
-            const savedTick = this.fns.plc_get_tick();
-            const oldState = this.bridge.readOutputs();
-            this.fns.plc_stop();
-            this.lib.unload();
-
-            const newBridge = createMemoryBridge(newMeta, newFns);
-            newBridge.writeInputs(oldState);
-
-            this.lib = newLib;
-            this.fns = newFns;
-            this.meta = newMeta;
-            this.bridge = newBridge;
-            this.fns.plc_start(this.bridge.sharedBuf, savedTick);
-            this.isPaused = false;
-
-            return { mode: 'state_migrated', tick: savedTick };
-        }
+        return {
+            mode: 'state_restored',
+            tick: savedTick,
+            sameMemoryLayout,
+            restoredVariables: migration.restored,
+            skippedVariables: migration.skipped,
+            stateScope: 'scalar_variables_from_VARIABLES.csv'
+        };
     }
 
     writeInputs(obj) {
@@ -353,18 +352,65 @@ class SoftPlcEngine {
     }
 
     stop() {
-        if (!this.isRunning) return;
+        // Сохраняем локальные ссылки: после unload() вызывать native-функции
+        // или методы Bridge, замкнувшие эти функции, больше нельзя.
+        if (!this.isRunning && !this.lib) return;
+
+        const lib = this.lib;
+        const fns = this.fns;
+        const bridge = this.bridge;
+        let stopError = null;
+
+        // Сначала запрещаем JS listener выполнять новые чтения.
         this.isRunning = false;
         this.isPaused = false;
         this.retainManager.stopAutoSave();
 
-        if (this.fns) {
-            this.fns.plc_pause();
-            const finalRetain = this.bridge.readRetainSnapshot();
-            this.retainManager.save(finalRetain, true);
-            this.fns.plc_stop();
+        if (fns) {
+            let paused = false;
+            try {
+                fns.plc_pause();
+                paused = true;
+            } catch (err) {
+                stopError = err;
+            }
+
+            // Снимок безопасен только после подтверждённой паузы native scan.
+            if (paused && bridge) {
+                try {
+                    const finalRetain = bridge.readRetainSnapshot();
+                    this.retainManager.save(finalRetain, true);
+                } catch (err) {
+                    if (!stopError) stopError = err;
+                }
+            }
+
+            // Даже если pause/snapshot завершились ошибкой, обязательно
+            // просим native thread остановиться и дожидаемся его join внутри C.
+            try {
+                fns.plc_stop();
+            } catch (err) {
+                if (!stopError) stopError = err;
+            }
         }
-        if (this.lib) this.lib.unload();
+
+        // Критично: убрать публичные ссылки на Bridge и Koffi-функции ДО unload.
+        // Иначе последующий HTTP/WebSocket polling может вызвать plc_shm_lock()
+        // по уже освобождённому адресу и уронить Node.js с SIGSEGV.
+        this.bridge = null;
+        this.fns = null;
+        this.lib = null;
+        this.meta = null;
+
+        if (lib) {
+            try {
+                lib.unload();
+            } catch (err) {
+                if (!stopError) stopError = err;
+            }
+        }
+
+        if (stopError) throw stopError;
     }
 
     pause() {

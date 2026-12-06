@@ -227,6 +227,27 @@ function generateCRuntime(meta, outputCPath, options = {}) {
         })
         .join('\n');
 
+    // State restore is limited to scalar VAR entries exported by MatIEC.
+    // Hidden FB internals/timer implementation fields are not assumed present.
+    const stateTempDecls = meta.outputs
+        .map(f => `    ${f.cType} state_${f.cField} = (${f.cType})0;`)
+        .join('\n');
+
+    const readStateCode = meta.outputs
+        .map(f => `        state_${f.cField} = shm->${f.cField};`)
+        .join('\n');
+
+    const applyStateCode = meta.outputs
+        .map(f => {
+            const { instVar, fieldPath } = splitInstanceAndField(f.fullPath || f.cExpr);
+            const prefix = instVar ? `${instVar}.` : '';
+            const valExpr = f.isBool
+                ? `(state_${f.cField} ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))`
+                : `state_${f.cField}`;
+            return `        __SET_VAR(${prefix},${fieldPath},,${valExpr});`;
+        })
+        .join('\n');
+
     const cCode = `/* Автоматически сгенерировано SoftPLC Codegen v1.4 (MatIEC __GET_VAR/__SET_VAR + RETAIN + Diagnostics) */
     #if !defined(_WIN32) && !defined(__APPLE__)
 #define _GNU_SOURCE
@@ -295,7 +316,7 @@ typedef struct {
     volatile uint32_t overrun_count; // 16..19
     volatile uint32_t target_cycle_us;// 20..23
     volatile int32_t last_jitter_us; // 24..27
-    volatile uint32_t cmd_flags;     // 28..31: bit 0 = reset max_scan_us
+    volatile uint32_t cmd_flags;     // bit 0 = reset max_scan_us; bit 1 = staged state restore
 ${meta.structFields.join('\n')}
 } SharedMemoryLayout;
 #pragma pack(pop)
@@ -359,6 +380,23 @@ static void write_outputs_to_shm(void) {
     SHM_LOCK();
 ${writeOutputsCode}
     SHM_UNLOCK();
+}
+
+/* Consume a staged scalar state snapshot once, after config_init__. */
+static void apply_state_from_shm(void) {
+${stateTempDecls}
+    bool restore = false;
+    SHM_LOCK();
+    restore = (shm->cmd_flags & 2U) != 0;
+    if (restore) {
+${readStateCode}
+        shm->cmd_flags &= ~2U;
+    }
+    SHM_UNLOCK();
+
+    if (restore) {
+${applyStateCode}
+    }
 }
 
 static void run_plc_cycle_loop(void) {
@@ -465,6 +503,7 @@ EXPORT void plc_init_only(void* shared_buffer_ptr) {
     config_init__();
     uint32_t dummy_seq = 0;
     apply_inputs_from_shm(&dummy_seq);
+    apply_state_from_shm();
     write_outputs_to_shm();
 }
 
@@ -623,6 +662,53 @@ function createMemoryBridge(meta, fns, existingSab = null) {
                     result[field.name] = field.isBool ? raw === 1 : raw;
                 }
                 return result;
+            });
+        },
+
+        // Snapshot all scalar VAR values represented in meta.outputs.
+        // Full IEC paths and exact IEC types are migration identities.
+        readStateSnapshot() {
+            return withLock(() => {
+                const state = {};
+                for (const field of meta.outputs || []) {
+                    const raw = dataView[field.read](field.offset, true);
+                    state[field.fullPath] = {
+                        iecType: field.iecType,
+                        value: field.isBool ? raw === 1 : raw
+                    };
+                }
+                return state;
+            });
+        },
+
+        // Stage a previous snapshot for consumption after config_init__().
+        // No implicit IEC type conversions are performed.
+        writeStateSnapshot(snapshot) {
+            if (!snapshot || typeof snapshot !== 'object') {
+                return { restored: 0, skipped: 0 };
+            }
+            return withLock(() => {
+                let restored = 0;
+                let skipped = 0;
+                for (const field of meta.outputs || []) {
+                    const entry = snapshot[field.fullPath];
+                    if (!entry || entry.iecType !== field.iecType ||
+                        entry.value === undefined) {
+                        skipped++;
+                        continue;
+                    }
+                    dataView[field.write](
+                        field.offset,
+                        coerceValue(field, entry.value),
+                        true
+                    );
+                    restored++;
+                }
+                if (restored > 0) {
+                    const flags = dataView.getUint32(28, true);
+                    dataView.setUint32(28, flags | 2, true);
+                }
+                return { restored, skipped };
             });
         },
 

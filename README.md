@@ -265,3 +265,21 @@ C-runtime публикует:
 - Сохранять существующий интерфейс между `codegen.js`, `index.js`, `retain.js` и `server.js`; если контракт меняется, обновлять все стороны и тесты в одном изменении.
 - После изменений выполнять `node --check`, unit/smoke-тесты и сборку целевым TinyCC. Отдельно отмечать, какие проверки действительно выполнены, а какие только запланированы.
 - Не называть runtime промышленно сертифицированным или hard real-time. Это инженерный прототип/платформа разработки, пока не пройдены отдельные safety, security и determinism проверки.
+
+
+### Исправление жизненного цикла native-библиотеки при Stop (2026-12-04)
+
+Обнаружен риск use-after-unload в `SoftPlcEngine.stop()`: после `this.lib.unload()` поля `this.bridge` и `this.fns` ранее оставались доступными. `createMemoryBridge()` замыкает Koffi-функции `plc_shm_lock()` / `plc_shm_unlock()`, поэтому последующий HTTP/WebSocket polling через `readOutputs()`, `getDiagnostics()` или `resetDiagnostics()` мог вызвать native-функцию из уже выгруженной библиотеки и привести к `SIGSEGV`.
+
+Изменённый порядок остановки в `index.stop-fix.js`:
+
+1. Сохранить локальные ссылки на `lib`, `fns`, `bridge`.
+2. Отключить JS listener через `isRunning = false` и остановить RETAIN autosave.
+3. Вызвать `plc_pause()` и читать RETAIN snapshot только после возврата из pause (native thread подтвердил границу скана).
+4. В любом случае вызвать `plc_stop()` для остановки и join native thread.
+5. Обнулить `bridge`, `fns`, `lib`, `meta`, чтобы последующие API-запросы получили безопасные `null`/пустые результаты.
+6. Только после этого вызвать `lib.unload()`.
+
+`readOutputs()` после остановки должен вернуть `{}`, `getDiagnostics()` — `null`, `resetDiagnostics()` — ничего не делать, поскольку `bridge` уже `null`. Ошибки этапов остановки не должны пропускать вызов `plc_stop()`.
+
+Статус проверки: `node --check index.stop-fix.js` выполнен; полное воспроизведение на целевой macOS ARM64/TinyCC и длительный тест повторных start/stop должны быть выполнены на машине пользователя. Этот патч устраняет найденный в JS-контракте use-after-unload риск, но без native crash backtrace нельзя утверждать, что он единственная причина SIGSEGV.
