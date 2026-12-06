@@ -17,7 +17,8 @@ typedef struct {
   // PROGRAM private variables - TEMP, private and located variables
   __DECLARE_VAR(BOOL,RUNNING)
   __DECLARE_VAR(INT,CNT)
-  __DECLARE_VAR(UINT,CNT1)
+  __DECLARE_VAR(REAL,CNT1)
+  __DECLARE_VAR(REAL,TEST1)
 
 } PRG_CONVEYOR;
 

@@ -1,285 +1,573 @@
-# SoftPLC Runtime v1.7 — IEC 61131-3 Soft PLC
+# SoftPLC — инженерная документация проекта
 
-Программный ПЛК на Node.js с Web-IDE, **Online Change** (обновление логики без перезапуска Node.js; PLC scan временно приостанавливается), Live-отладкой и Modbus TCP.
+> **Назначение документа:** единая точка входа в проект для разработчика. README фиксирует архитектуру, контракты модулей, каталог функций, жизненный цикл runtime, форматы данных, ограничения и текущее состояние реализации. Он должен позволять продолжить работу, загрузив в новый диалог этот файл и только те исходники, которые относятся к конкретной задаче.
+>
+> **Правило достоверности:** описание помечается как проверенное по исходному коду только для файлов, которые были доступны и просмотрены. Для остальных модулей указывается назначение по текущей архитектуре; детальный каталог их функций требует актуального исходника. Неизвестные детали не додумываются.
 
-## Возможности
+**Состояние документа:** 2026-12-06  
+**Версия продукта, указанная в проекте:** Runtime v1.7  
+**Последний документированный пакет исправлений:** `SoftPLC_fixed_2026-12-06.zip`
 
-| Функция | Описание |
-|---------|----------|
-| **Языки МЭК 61131-3** | ST, SFC, FBD, IL, LD |
-| **POU** | PROGRAM, FUNCTION_BLOCK, FUNCTION |
-| **Online Change** | Экспериментальный перезапуск runtime с ограниченным переносом значений; полноценная миграция состояния ещё не реализована |
-| **Live Debugger** | Force/Unforce переменных, телеметрия цикла, overrun |
-| **RETAIN** | Автосохранение энергонезависимых переменных на диск |
-| **Modbus TCP** | Порт 5020 + встроенный симулятор объекта |
-| **Multi-project** | Несколько проектов, ZIP import/export |
-| **Web-IDE** | Редактор, дерево POU, привязка TASK↔PROGRAM |
+---
 
-## Быстрый старт
+## 1. Назначение и концепция
 
-### 1. Установка Node-зависимостей
+SoftPLC — программируемый логический контроллер с Web-IDE и собственным runtime. Проект предназначен для разработки и выполнения технологических программ на языках семейства IEC 61131-3.
 
-```bash
-cd SoftPLC
-npm install
+Ключевой архитектурный принцип — разделение ответственности:
+
+- **Node.js** управляет проектами, редактором, компиляцией, API, диагностикой, протоколами и жизненным циклом runtime.
+- **Native C runtime** выполняет скомпилированную IEC-программу в отдельном системном потоке и обслуживает цикл PLC scan.
+- **MatIEC (`iec2c`)** преобразует IEC-код в C.
+- **TinyCC (`tcc`)** собирает C-код в динамическую библиотеку (`.so` / `.dll`).
+- **Koffi** связывает Node.js с экспортированным C ABI.
+- **SharedArrayBuffer + native mutex** обеспечивают обмен данными между Node.js и native PLC thread.
+
+Node.js event loop не выполняет IEC scan. Он обслуживает интерфейс, сетевые запросы, обмен данными и наблюдение за native runtime.
+
+### 1.1 Поддерживаемые языки и сущности
+
+В текущем описании продукта заявлены:
+
+- ST — Structured Text;
+- SFC — Sequential Function Chart;
+- FBD — Function Block Diagram;
+- IL — Instruction List;
+- LD — Ladder Diagram.
+
+POU: `PROGRAM`, `FUNCTION_BLOCK`, `FUNCTION`. Конфигурация и задачи IEC задаются проектом и обрабатываются цепочкой bundler → MatIEC.
+
+> Наличие языка в интерфейсе/перечне возможностей не означает, что все конструкции стандарта IEC 61131-3 реализованы полностью. Фактический уровень поддержки зависит от преобразователей `bundler.js` и компилятора MatIEC.
+
+## 2. Архитектура верхнего уровня
+
+```text
+┌─────────────────────────────────────────────────────────────┐
+│                         Web Browser                          │
+│                    Web-IDE / Debug UI                        │
+└──────────────────────────────┬──────────────────────────────┘
+                               │ HTTP / WebSocket
+                               ▼
+┌─────────────────────────────────────────────────────────────┐
+│                         server.js                            │
+│ Projects · API · WebSocket · Modbus · Plant simulator         │
+└──────────────────────────────┬──────────────────────────────┘
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────┐
+│                    SoftPlcEngine (index.js)                   │
+│ Compile · Start/Stop · Pause/Resume · Online Change            │
+│ Koffi ABI · RETAIN · Listener · Diagnostics                    │
+└──────────────────────────────┬──────────────────────────────┘
+                               │
+              ┌────────────────┴─────────────────┐
+              │                                  │
+              ▼                                  ▼
+┌────────────────────────┐          ┌──────────────────────────┐
+│ bundler.js              │          │ codegen.js               │
+│ IEC project → bundle.st │          │ VARIABLES.csv → metadata │
+│ graphical/IL translators│          │ metadata → plc_runtime.c │
+└────────────┬───────────┘          │ Shared Memory Bridge     │
+             │                      └────────────┬─────────────┘
+             ▼                                   │
+        MatIEC / iec2c                            │
+             │ C files + VARIABLES.csv            │
+             └──────────────────┬────────────────┘
+                                ▼
+                         TinyCC / tcc
+                                │
+                                ▼
+                    plc_logic_vN.so / .dll
+                                │ Koffi
+                                ▼
+┌─────────────────────────────────────────────────────────────┐
+│                     Native C PLC Runtime                     │
+│ Native thread · IEC config_run__() · scan scheduler           │
+│ Input apply · Output publish · Diagnostics · Mutex            │
+└──────────────────────────────┬──────────────────────────────┘
+                               │
+                               ▼
+                      SharedArrayBuffer
+                               ▲
+                               │
+                  Node.js Bridge / Web UI
 ```
 
-### 2. Сборка тулчейна (iec2c + tcc)
+### 2.1 Поток компиляции
 
-Нужны бинарники MatIEC и TinyCC. Три варианта:
+1. `SoftPlcEngine.compileProject(projectDir)` вызывает `bundleStProject()`.
+2. Bundler объединяет и/или преобразует исходники проекта в `bundle.st`, сохраняя карту строк для диагностики компилятора.
+3. `iec2c` компилирует ST bundle в C-файлы MatIEC и `VARIABLES.csv`.
+4. `parseVariablesCsv()` разбирает экспортированные переменные и формирует метаданные памяти.
+5. `generateCRuntime()` генерирует `plc_runtime.c` с native scan loop, C ABI и логикой обмена.
+6. Дополнительные C-файлы MatIEC и сгенерированный runtime компилируются `tcc` в версионированную библиотеку.
+7. `_bindLibrary()` загружает библиотеку через Koffi и связывает экспортированные функции.
+8. `createMemoryBridge()` создаёт SharedArrayBuffer и JS API для безопасного обмена.
+9. `plc_start()` инициализирует IEC-конфигурацию и запускает native thread.
 
-**A. Docker (рекомендуется — все платформы):**
-```bash
-npm run build:toolchain:docker
-# или вручную:
-docker build -t softplc-builder -f scripts/Dockerfile scripts
-mkdir -p bin
-docker run --rm -v "$(pwd)/bin:/out" softplc-builder
+### 2.2 Исполнение одного PLC scan
+
+Текущая логика native scan loop в `codegen.js` выполняет последовательность:
+
+1. Проверяет флаги `is_running` и `is_paused`.
+2. При паузе подтверждает её через `thread_ack_paused` и ждёт возобновления.
+3. Фиксирует время начала цикла и рассчитывает Jitter относительно запланированного старта.
+4. Считывает входной snapshot из Shared Memory и применяет значения к IEC-переменным через `__SET_VAR`.
+5. Обновляет `__CURRENT_TIME`.
+6. Выполняет `config_run__(current_tick++)` — точку входа сгенерированной MatIEC конфигурации.
+7. Читает выходные IEC-переменные через `__GET_VAR` и публикует их в Shared Memory.
+8. Обновляет `last_scan_us`, `max_scan_us`, `overrun_count`, `out_seq`.
+9. Планирует следующий цикл с учётом времени выполнения и ждёт дедлайн средствами ОС.
+
+Период цикла задаётся `common_ticktime__` MatIEC; если он не положителен, runtime использует fallback 10 мс. Это не гарантия hard real-time: точность зависит от ОС, планировщика, сборки и нагрузки.
+
+## 3. Модули и файлы проекта
+
+### 3.1 Каталог модулей
+
+| Файл / каталог | Ответственность | Статус детализации |
+|---|---|---|
+| `index.js` | `SoftPlcEngine`, компиляция, загрузка native library, ABI, Start/Stop, Pause/Resume, Online Change, listener | **Функции перечислены по актуальному исходнику** |
+| `codegen.js` | Типы IEC, разбор `VARIABLES.csv`, layout Shared Memory, генерация C runtime, JS Bridge | **Функции перечислены по актуальному исходнику** |
+| `bundler.js` | Объединение файлов IEC-проекта, генерация `bundle.st`, преобразователи графических/IL представлений, карта строк и форматирование ошибок | Назначение известно по интерфейсу импорта; функции требуют исходника |
+| `retain.js` | Загрузка, сохранение и периодическое сохранение RETAIN snapshot | Назначение известно по использованию; функции требуют исходника |
+| `server.js` | HTTP API, WebSocket, проекты, runtime endpoints, Modbus/симулятор — согласно текущему описанию продукта | Назначение по README; функции и точные маршруты требуют исходника |
+| `modbus.js` | Modbus TCP обмен с переменными runtime | Назначение по README; функции и карта регистров требуют исходника |
+| `index.html` | Web-IDE, дерево POU, редактор, live-таблица, визуализация/отладка | Назначение по README; JS-функции UI требуют исходника |
+| `config.st` | IEC-конфигурация задач; в текущем описании указан `MainTask` с периодом 10 мс и приоритетом 1 | Требует проверки актуального файла |
+| `bin/` | Платформенные `iec2c`, `tcc`, библиотеки MatIEC и runtime-файлы TinyCC | Внешние бинарные зависимости |
+| `scripts/` | Сборка MatIEC/TinyCC и toolchain packaging | Скрипты требуют исходников для точного каталога |
+| `build/` | Генерируемые bundle, C-файлы, CSV и динамические библиотеки | Артефакты сборки, не исходный код |
+
+**Важно:** подробный каталог функций всего проекта нельзя достоверно восстановить только по README. Для этого не нужно загружать весь проект сразу: достаточно при доработке соответствующего модуля предоставить его исходник и непосредственные зависимости. После просмотра функции этого модуля добавляются в раздел 4.
+
+### 3.2 Зависимости `index.js`
+
+```text
+index.js
+ ├─ child_process.execFileSync
+ ├─ path / fs
+ ├─ koffi
+ ├─ bundler.js
+ │   ├─ bundleStProject
+ │   └─ formatCompilerErrors
+ ├─ codegen.js
+ │   ├─ parseVariablesCsv
+ │   ├─ generateCRuntime
+ │   └─ createMemoryBridge
+ └─ retain.js
+     └─ RetainManager
 ```
 
-**B. Нативно на Linux (только текущая платформа):**
-```bash
-sudo apt update && sudo apt install -y build-essential git autoconf automake flex bison
-# для кросс-сборки ARM/Windows дополнительно:
-#   gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
-#   gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf mingw-w64
-npm run build:toolchain:linux-x64   # или: bash scripts/build_toolchain.sh
+## 4. Каталог функций и методов
+
+В этом разделе функции, сигнатуры и ответственность описаны по доступным исходникам `index.js` и `codegen.js` из пакета исправлений от 2026-12-06. Номера строк намеренно не фиксируются: они меняются при редактировании; при необходимости искать функцию по имени.
+
+### 4.1 `index.js`
+
+#### Вспомогательные функции модуля
+
+| Функция | Назначение | Вход / результат |
+|---|---|---|
+| `detectPlatformKey()` | Определяет ключ платформы для выбора toolchain. Учитывает `process.platform` и `process.arch`; Windows сейчас отображается как `win32-x64`. | Нет аргументов → строка платформы (`macos-arm64`, `linux-x64` и т. п.) |
+| `resolveToolchain(rootDir)` | Ищет `iec2c`, `tcc`, `tcc_runtime`, MatIEC library в платформенной, альтернативной и legacy раскладках. | `rootDir` → объект путей, `platform`, `found` |
+
+#### `SoftPlcEngine`
+
+| Метод | Назначение и поведение | Вход / результат |
+|---|---|---|
+| `constructor(options = {})` | Инициализирует каталоги, определяет toolchain, создаёт `RetainManager`, сбрасывает состояние native library/Bridge/listener и создаёт `workDir`. | `options`: `workDir`, `rootDir`, пути toolchain, `retainFile`, `retainAutosaveMs`; экземпляр Engine |
+| `compileProject(projectDir)` | Выполняет bundling → MatIEC → parse CSV → C codegen → TinyCC. Использует возрастающий `_buildVersion` для уникального имени библиотеки и не удаляет весь `workDir`, чтобы не удалить загруженную библиотеку. | `projectDir` → `{ outLibPath, meta }`; при ошибке выбрасывает диагностическое исключение |
+| `_bindLibrary(libPath)` | Загружает динамическую библиотеку Koffi и связывает native ABI: `plc_start`, `plc_pause`, `plc_resume`, `plc_get_tick`, `plc_stop`, `plc_is_running`, `plc_shm_lock`, `plc_shm_unlock`. При ошибке binding выгружает библиотеку. | Путь `.so`/`.dll` → `{ lib, fns }` |
+| `_cleanCurrentProjectBuildDir()` | Удаляет содержимое `workDir`, создавая каталог при отсутствии. В текущем lifecycle не должен вызываться, пока в каталоге может находиться загруженная библиотека. | Нет аргументов; файловый побочный эффект |
+| `start(projectDir)` | Холодный запуск: компилирует проект, загружает библиотеку, создаёт Bridge, восстанавливает RETAIN до `plc_start`, проверяет `plc_is_running`, запускает autosave и listener. При частичной ошибке останавливает native runtime, очищает ссылки и выгружает библиотеку. Повторный запуск при `isRunning` или `lib` запрещён. | `projectDir`; успешный запуск без специального возвращаемого объекта; ошибка через throw |
+| `onlineUpdate(projectDir)` | Экспериментальный Online Change как управляемый перезапуск native scan thread. Сначала компилирует и загружает новую библиотеку; затем Pause → snapshot → Stop/unload старой → создание нового Bridge → перенос совместимых скалярных VAR → Start. При ошибке до остановки старой версии снимает её с паузы; после остановки делает best-effort rollback. | `projectDir` → объект режима, tick, layout match, количество перенесённых/пропущенных переменных; при ошибке throw |
+| `writeInputs(obj)` | Передаёт объект входных значений в текущий Bridge, если Bridge существует. | Объект `{ имя: значение }`; результат Bridge не возвращается |
+| `readOutputs()` | Читает текущие выходные значения. | Нет аргументов → объект значений; если Bridge отсутствует, `{}` |
+| `getDiagnostics()` | Читает диагностический заголовок Shared Memory. | Нет аргументов → диагностика или `null` |
+| `resetDiagnostics()` | Устанавливает командный флаг сброса диагностического максимума для обработки native loop. | Нет аргументов |
+| `_startListenerLoop(token, bridge)` | Асинхронно опрашивает Bridge примерно каждые 10 мс; отслеживает `outSeq`, вызывает cycle/overrun callbacks. Привязан к токену поколения и конкретному Bridge, чтобы старый listener не обращался к выгруженной библиотеке. | `token`, `bridge`; Promise; ошибки передаются в `_reportListenerError` |
+| `_reportListenerError(err, source)` | Записывает `lastListenerError` с источником и timestamp; вызывает `onErrorCallback` или пишет ошибку в console. Ошибка самого error callback также перехватывается. | Ошибка и имя источника |
+| `stop()` | Инвалидирует listener, останавливает RETAIN autosave, пытается Pause и сохранить RETAIN, вызывает native Stop/join, при успешном join делает финальный snapshot даже если Pause не удался, очищает публичные Bridge/Koffi-ссылки до `lib.unload()`. После очистки выбрасывает первую накопленную ошибку. | Нет аргументов; безопасный ранний выход, если runtime уже остановлен и library отсутствует |
+| `pause()` | Запрашивает native Pause и требует подтверждения `plc_pause() === 1`; только затем выставляет JS `isPaused`. | Нет аргументов; при timeout выбрасывает ошибку |
+| `resume()` | Вызывает native Resume и сбрасывает JS `isPaused`. | Нет аргументов |
+
+#### Экспорт модуля
+
+`module.exports = { SoftPlcEngine, resolveToolchain, detectPlatformKey }` — публичный интерфейс `index.js`.
+
+### 4.2 `codegen.js`
+
+#### Таблицы типов и константы
+
+- `TYPE_MAP` — сопоставляет поддерживаемые IEC-типы с C-типом, размером, выравниванием и методами `DataView` для чтения/записи. В актуальном файле присутствуют `BOOL`, `BYTE`, `SINT`, `USINT`, `INT`, `UINT`, `WORD`, `DINT`, `UDINT`, `DWORD`, `REAL`, `LINT`, `ULINT`, `LREAL`.
+- `INTERNAL_FB_FIELDS` — набор внутренних полей FB, которые исключаются из экспорта при вложенном пути: `EN`, `ENO`, `STATE`, `PREV_IN`, `CURRENT_TIME`, `START_TIME`.
+
+#### Функции разбора и преобразования
+
+| Функция | Назначение | Вход / результат |
+|---|---|---|
+| `splitInstanceAndField(iecPath)` | Разбирает полный IEC-путь на имя экземпляра ресурса/FB и путь поля, преобразуя сегменты в соглашение имён MatIEC. | IEC path → `{ instVar, fieldPath }` |
+| `toCVariableExpr(iecPath)` | Преобразует IEC path в C expression, используя `splitInstanceAndField`. | IEC path → строка C-выражения |
+| `coerceValue(field, rawValue)` | Приводит JS значение к представлению соответствующего IEC-типа: BOOL, float, BigInt или целое число. Некорректные числовые значения заменяются нулём. | Метаданные поля + JS value → типизированное значение |
+| `parseVariablesCsv(csvPath, retainVarNames = new Set())` | Читает MatIEC `VARIABLES.csv`; определяет FB extern structs и скалярные VAR, типы, пути, IN/OUT/RETAIN классификацию; рассчитывает выравнивание и offsets; формирует подпись layout. | CSV path, имена RETAIN → `inputs`, `outputs`, `allVars`, `structFields`, `externStructs`, `totalSize`, `signature` |
+| `generateCRuntime(meta, outputCPath, options = {})` | Генерирует C runtime: Shared Memory layout, mutex/OS abstractions, clock, input/output/state transfer, scan loop, диагностику и экспортируемые native lifecycle функции. Записывает C-файл на диск. | `meta`, путь C-файла, опции (`configHeader`) → файл; результат функции не используется |
+| `createMemoryBridge(meta, fns, existingSab = null)` | Создаёт JS Bridge над SharedArrayBuffer. Требует native `plc_shm_lock/unlock`; реализует блокировки, обмен входами/выходами, RETAIN/state snapshots и диагностику. Может переиспользовать SAB, если он достаточно велик. | metadata, native fns, optional SAB → объект Bridge |
+
+#### Методы объекта Bridge
+
+| Метод / свойство | Назначение |
+|---|---|
+| `sab` | Исходный `SharedArrayBuffer` |
+| `sharedBuf` | Node.js `Buffer`, созданный поверх того же SAB и передаваемый native `plc_start(void*, ...)` |
+| `writeInputs(valuesObj)` | Находит входные поля по имени без учёта регистра, приводит тип и записывает их в Shared Memory под native mutex; увеличивает `in_seq` на 2 |
+| `readOutputs()` | Читает все поля `meta.outputs` под mutex; BOOL возвращает как JS boolean |
+| `readRetainSnapshot()` | Читает только поля с `isRetain` из области outputs |
+| `readStateSnapshot()` | Создаёт snapshot всех скалярных `meta.outputs`, ключ — полный IEC-путь, значение содержит `{ iecType, value }` |
+| `writeStateSnapshot(snapshot)` | Восстанавливает значения только при совпадении полного IEC-пути и точного IEC-типа; не выполняет неявное преобразование типов; выставляет флаг восстановления в заголовке |
+| `readDiagnostics()` | Возвращает `outSeq`, `inSeq`, `lastScanUs`, `maxScanUs`, `overrunCount`, `targetCycleUs`, `lastJitterUs` |
+| `resetDiagnostics()` | Устанавливает флаг сброса `max_scan_us` для native scan loop |
+
+#### Функции, генерируемые в C runtime
+
+Следующие функции формируются внутри шаблона `generateCRuntime()` и существуют в итоговой динамической библиотеке, а не как JS-функции исходного модуля.
+
+| Native функция | Видимость | Назначение |
+|---|---|---|
+| `plc_shm_lock()` | Export | Захватывает платформенный mutex Shared Memory |
+| `plc_shm_unlock()` | Export | Освобождает платформенный mutex |
+| `get_monotonic_ns()` | Static | Возвращает монотонное время в наносекундах через QPC / Mach / POSIX clock |
+| `apply_inputs_from_shm(last_in_seq)` | Static | Читает обновлённый input snapshot и применяет его через MatIEC `__SET_VAR` |
+| `write_outputs_to_shm()` | Static | Считывает IEC outputs через `__GET_VAR` и пишет в Shared Memory |
+| `apply_state_from_shm()` | Static | Однократно применяет staged state snapshot после `config_init__()` |
+| `run_plc_cycle_loop()` | Static | Главный native PLC scan loop: входы, время, `config_run__`, выходы, диагностика, планирование |
+| `thread_entry(arg)` | Static / platform ABI | Entry point системного потока; запускает `run_plc_cycle_loop()` |
+| `plc_init_only(shared_buffer_ptr)` | Export | Привязывает Shared Memory, вызывает `config_init__`, применяет входы/состояние и публикует outputs без запуска потока |
+| `plc_start(shared_buffer_ptr, start_tick)` | Export | Инициализирует состояние и запускает native thread; отказывает при null buffer или уже работающем/созданном потоке |
+| `plc_pause()` | Export, возвращает `int` | Запрашивает паузу, сбрасывает старое подтверждение и ждёт ack до 5 секунд; `1` — подтверждено, `0` — не подтверждено |
+| `plc_resume()` | Export | Снимает флаг паузы и сбрасывает ack |
+| `plc_is_running()` | Export, возвращает `int` | Под mutex проверяет `is_running && thread_started` |
+| `plc_get_tick()` | Export | Возвращает текущий PLC tick |
+| `plc_stop()` | Export | Запрашивает остановку, дожидается завершения native thread через join/wait, очищает thread state и указатель Shared Memory |
+
+#### Экспорт модуля
+
+`module.exports = { parseVariablesCsv, generateCRuntime, createMemoryBridge }`.
+
+## 5. Контракты и структуры данных
+
+### 5.1 Shared Memory
+
+Первые 32 байта зарезервированы под заголовок и диагностику. По текущему `codegen.js` поля располагаются так (little-endian в JS `DataView`):
+
+| Offset | Размер | Поле | Смысл |
+|---:|---:|---|---|
+| 0 | 4 | `out_seq` | Счётчик опубликованных PLC scan результатов |
+| 4 | 4 | `in_seq` | Версия input snapshot от Node.js; чётное значение означает завершённую запись |
+| 8 | 4 | `last_scan_us` | Время последнего scan в микросекундах |
+| 12 | 4 | `max_scan_us` | Максимальное время scan с момента сброса |
+| 16 | 4 | `overrun_count` | Число циклов, превысивших заданный период |
+| 20 | 4 | `target_cycle_us` | Целевой период PLC scan |
+| 24 | 4 | `last_jitter_us` | Отклонение старта scan от планового времени, знаковое значение |
+| 28 | 4 | `cmd_flags` | Команды runtime: bit 0 — сброс max scan; bit 1 — применить staged state snapshot |
+| 32+ | variable | `inputs`, затем `outputs` | Типизированные IEC значения с выравниванием по `TYPE_MAP` |
+
+`totalSize` округляется вверх до кратного 64 байтам. Layout signature формируется из имён, IEC-типов и offsets входов/выходов.
+
+Синхронизация чтения/записи производится через экспортированные native `plc_shm_lock()` / `plc_shm_unlock()`. `volatile` не используется как замена mutex.
+
+### 5.2 Важная особенность классификации входов
+
+В текущем `parseVariablesCsv()` переменная классифицируется как `IN`, если её leaf name начинается с `IN_`, и как `OUT`, если начинается с `OUT_`. RETAIN также включается во входной snapshot для восстановления/сохранения. Поэтому произвольное имя IEC-переменной само по себе не означает, что она доступна через `writeInputs()`.
+
+Это текущий контракт codegen, а не ограничение стандарта IEC 61131-3. При дальнейшем развитии желательно перейти к классификации по реальным направлениям/атрибутам MatIEC и модели I/O, а не только по префиксам имён.
+
+### 5.3 Типы и значения JS
+
+- BOOL передаётся как `0/1`, в JS outputs преобразуется в boolean.
+- REAL/LREAL читаются и записываются как Number.
+- LINT/ULINT используют `DataView.getBigInt64/getBigUint64` и возвращают JS `BigInt`.
+- При сериализации RETAIN/API значения `BigInt` требуют отдельной стратегии сериализации; обычный `JSON.stringify()` напрямую их не сериализует. Фактическую реализацию `retain.js` и API нужно проверить по исходникам перед изменением этого контракта.
+
+### 5.4 Native ABI
+
+`index.js` связывает следующие сигнатуры через Koffi:
+
+```c
+void plc_start(void* ptr, unsigned long start_tick);
+int  plc_pause(void);
+void plc_resume(void);
+unsigned long plc_get_tick(void);
+void plc_stop(void);
+int  plc_is_running(void);
+void plc_shm_lock(void);
+void plc_shm_unlock(void);
 ```
 
-**C. Windows (PowerShell + MSYS2):**
-```powershell
-.\scripts\build_toolchain.ps1
-```
+Изменение сигнатуры в `codegen.js` требует синхронного изменения binding в `index.js`. Проверять нужно ABI для каждой целевой платформы, особенно ширину `unsigned long` и соглашение вызова Windows.
 
-Итоговая структура:
-```
+## 6. Жизненный цикл runtime
+
+### 6.1 Cold Start
+
+`start(projectDir)`:
+
+1. Проверяет, что Engine не запущен и библиотека не удерживается.
+2. Собирает новую версию библиотеки.
+3. Загружает библиотеку и связывает ABI.
+4. Создаёт Bridge.
+5. Загружает RETAIN с диска и записывает его в input area до native start.
+6. Передаёт shared buffer в `plc_start()`.
+7. Проверяет `plc_is_running()`.
+8. Запускает RETAIN autosave и listener.
+
+### 6.2 Pause / Resume
+
+- Native `plc_pause()` устанавливает запрос паузы и ждёт подтверждения от scan thread.
+- Подтверждение ограничено 5 секундами.
+- Старое подтверждение сбрасывается при новом запросе, чтобы повторный Pause не завершался по устаревшему ack.
+- `plc_resume()` снимает паузу и сбрасывает ack.
+- JS `isPaused` отражает успешный результат native операции.
+
+### 6.3 Stop
+
+1. Инвалидируется listener token и останавливается RETAIN autosave.
+2. Runtime пытается получить подтверждённую паузу.
+3. Если пауза подтверждена, снимается финальный RETAIN snapshot.
+4. В любом случае вызывается `plc_stop()`, который завершает и join-ит native thread.
+5. Если Pause не подтвердился, но Stop завершил thread, snapshot можно безопасно снять после join.
+6. JS ссылки на Bridge и Koffi функции обнуляются до `lib.unload()`.
+
+Порядок очистки важен: нельзя оставлять polling-код с доступом к native функциям уже выгруженной библиотеки. Предыдущий SIGSEGV на Stop был связан с опасным порядком жизни Bridge/native library; исправленный порядок подтверждён пользователем как работающий.
+
+### 6.4 Online Change — текущая семантика
+
+**Online Change сейчас не является zero-downtime Hot Swap.** Это экспериментальный контролируемый перезапуск native PLC scan thread.
+
+Алгоритм:
+
+1. Компиляция и загрузка новой библиотеки, пока старая версия работает.
+2. Проверка состояния старого native runtime.
+3. Pause старого scan thread с подтверждением.
+4. Чтение tick и state snapshot.
+5. Stop/join старого thread и unload старой библиотеки.
+6. Создание нового Bridge. При идентичном layout signature допускается переиспользование прежнего SAB.
+7. Перенос значений только при совпадении полного IEC path и точного IEC type.
+8. Запуск новой библиотеки с сохранённым tick.
+9. При ошибке до остановки старой версии — попытка Resume старой версии.
+10. При ошибке после остановки — best-effort rollback путём повторной загрузки старой библиотеки и восстановления snapshot.
+
+**Не переносится гарантированно:** внутреннее состояние функциональных блоков, таймеров, скрытые структуры MatIEC и данные, отсутствующие в `VARIABLES.csv`. Rollback best-effort и сам может завершиться ошибкой. На время переключения PLC scan остановлен; непрерывность управления технологическим процессом не гарантируется.
+
+## 7. RETAIN и перенос состояния
+
+- `RetainManager` создаётся в конструкторе `SoftPlcEngine`.
+- На холодном старте сохранённые RETAIN значения загружаются до `plc_start()`.
+- Во время работы включается периодическое autosave (по умолчанию 5000 мс, если не переопределено настройкой).
+- При Stop делается финальный snapshot после подтверждённой паузы либо после успешного join.
+- Online Change использует отдельный snapshot всех скалярных полей `meta.outputs`, а не только RETAIN.
+- Идентификатор миграции — полный IEC path плюс точное совпадение IEC type.
+
+Точная структура файла `.ret`, политика атомарной записи, обработка повреждения и сериализация BigInt должны документироваться после проверки актуального `retain.js`.
+
+## 8. Диагностика и наблюдение
+
+Поля диагностики Shared Memory:
+
+- `lastScanUs` — длительность последнего scan;
+- `maxScanUs` — максимальная длительность scan;
+- `overrunCount` — количество scan, превысивших период;
+- `targetCycleUs` — целевой период;
+- `lastJitterUs` — отклонение старта scan от дедлайна;
+- `outSeq` — номер опубликованного результата;
+- `inSeq` — версия входного snapshot.
+
+JS listener опрашивает Bridge примерно каждые 10 мс. Он вызывает `onCycleCallback(outputs, diag)` при изменении `outSeq`, `onOverrunCallback(diag)` при увеличении счётчика overrun, а ошибки передаёт через `onErrorCallback(err, source)` и сохраняет в `lastListenerError`.
+
+Это диагностический механизм, а не safety watchdog. Само наличие поля/комментария Watchdog в runtime не означает наличие сертифицированной защиты процесса.
+
+## 9. Интерфейс и API — текущая продуктовая поверхность
+
+По текущему README проекта заявлены:
+
+- Web-IDE: дерево POU, редактор исходников, привязка PROGRAM к TASK;
+- Live-таблица переменных и FORCE/Unforce;
+- телеметрия scan time, max scan, overrun, jitter;
+- симулятор технологического стенда (уровень, температура, Start/Stop/Fault);
+- multi-project и ZIP import/export;
+- Modbus TCP на порту 5020.
+
+Известные API-маршруты по текущему описанию:
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/api/projects` | Список проектов |
+| POST | `/api/projects/create` | Создание проекта |
+| POST | `/api/projects/select` | Выбор проекта |
+| GET/POST/DELETE | `/api/files` | Операции с файлами проекта |
+| POST | `/api/compile` | Compile & Online Change |
+| POST | `/api/force` | Force/Unforce переменной |
+| POST | `/api/plant` | Управление симулятором |
+| WS | `/` | Live telemetry; в старом описании указано около 20 Гц |
+
+Точные payload, коды ошибок, авторизация, карта Modbus регистров и фактическая частота WS должны уточняться по актуальным `server.js`, `modbus.js` и UI-коду.
+
+## 10. Toolchain, сборка и запуск
+
+### 10.1 Зависимости
+
+- Node.js ≥ 18 (по текущему описанию проекта);
+- npm dependencies проекта;
+- MatIEC `iec2c` и библиотека `matiec/lib`;
+- TinyCC `tcc` и при необходимости `tcc_runtime`.
+
+### 10.2 Раскладка toolchain
+
+Поддерживаемые ключи, известные по `detectPlatformKey()` и README:
+
+```text
 bin/
-├── matiec/lib/          # заголовки МЭК
+├── matiec/lib/
 ├── linux-x64/
 │   ├── iec2c
 │   ├── tcc
 │   └── tcc_runtime/
-├── linux-arm64/ ...
-├── linux-arm/ ...
-└── win32-x64/ ...
+├── linux-arm64/
+├── linux-arm/
+├── macos-arm64/
+└── win32-x64/
 ```
 
-### 3. Запуск
+Также поддерживается legacy плоская раскладка `bin/iec2c`, `bin/tcc` и альтернативное размещение `matiec/lib`.
+
+### 10.3 Установка и запуск
 
 ```bash
+npm install
 npm start
-# Web-IDE:  http://localhost:3000
-# Modbus:   TCP :5020
 ```
 
-Порт можно задать: `PORT=8080 npm start`
+Ожидаемые адреса из текущего описания:
 
+- Web-IDE: `http://localhost:3000`;
+- Modbus TCP: `localhost:5020`.
 
-## GitHub Actions / Releases
+Порт HTTP можно переопределить через `PORT`, например:
 
-Workflow [`.github/workflows/build-toolchain.yml`](.github/workflows/build-toolchain.yml) builds **iec2c** + **tcc** for:
-
-| Artifact | Runner |
-|----------|--------|
-| `softplc-toolchain-linux-x64.zip` | `ubuntu-24.04` |
-| `softplc-toolchain-linux-arm64.zip` | `ubuntu-24.04-arm` |
-| `softplc-toolchain-linux-arm.zip` | cross from `ubuntu-24.04` |
-| `softplc-toolchain-macos-arm64.zip` | `macos-14` |
-| `softplc-toolchain-win32-x64.zip` | `windows-2022` + MSYS2 |
-| `softplc-toolchain-all.zip` | combined |
-
-**Caching:** MatIEC and TinyCC git sources are cached (`actions/cache`) across runs (`CACHE_VERSION` in the workflow).
-
-**Release:**
 ```bash
-git tag v1.7.1
-git push origin v1.7.1
-```
-Or **Actions → Build Toolchain → Run workflow** and set `release_tag` (e.g. `v1.7.1`).
-
-Download the matching zip from the [Releases](../../releases) page and extract into the project root so that `bin/<platform>/` and `bin/matiec/lib/` appear.
-
-## Online Change (обновление логики с паузой PLC scan)
-
-1. Откройте Web-IDE → выберите файл программы
-2. Измените логику (ST / JSON-модель SFC/FBD)
-3. Нажмите **▶ Compile & Online Change**
-
-Сервер вызывает `engine.onlineUpdate()`:
-
-- **hot_swap_zero_downtime** — историческое имя режима: native-поток ставится на паузу и перезапускается с прежним SharedArrayBuffer; состояние IEC может сброситься при `config_init__()`
-- **state_migrated** — ограниченный перенос совпавших по имени значений из старого output snapshot в новые inputs/RETAIN; полное состояние программы не переносится
-- **cold_start** — ПЛК ещё не был запущен
-
-Важно: текущая реализация приостанавливает и останавливает native-поток ПЛК, затем запускает его заново. Это не zero-downtime. RETAIN восстанавливается отдельно; полное состояние IEC-переменных и FB пока не мигрирует.
-
-## Web-IDE
-
-- Дерево POU (PROGRAM / FB / FUNCTION / CONFIG)
-- Создание POU, привязка к TASK (только PROGRAM)
-- Live-таблица переменных + FORCE
-- Телеметрия: cycle time, max scan, overrun, jitter
-- Симулятор стенда (уровень, температура, кнопки Start/Stop/Fault)
-- Multi-project + ZIP
-
-## API (кратко)
-
-| Метод | Путь | Описание |
-|-------|------|----------|
-| GET | `/api/projects` | Список проектов |
-| POST | `/api/projects/create` | Создать проект |
-| POST | `/api/projects/select` | Переключить проект |
-| GET/POST/DELETE | `/api/files` | Файлы исходников |
-| POST | `/api/compile` | **Compile & Online Change** |
-| POST | `/api/force` | Force/Unforce переменной |
-| POST | `/api/plant` | Управление симулятором |
-| WS | `/` | Live telemetry (~20 Гц) |
-
-## Демо-проекты
-
-- **pump_station** — насосная с гистерезисом, SFC-циклом, FBD, RETAIN-счётчиками
-- **conveyor_demo** — простой конвейер Start/Stop/Fault
-
-## Архитектура
-
-```
-Web-IDE ──HTTP/WS──► server.js ──► SoftPlcEngine
-                                      │
-                   ST/SFC/FBD/IL/LD ──┤
-                                      ▼
-                                   bundler.js  → bundle.st
-                                      ▼
-                                   iec2c (MatIEC) → Config0.c, Res0.c, VARIABLES.csv
-                                      ▼
-                                   codegen.js → plc_runtime.c (SharedArrayBuffer bridge)
-                                      ▼
-                                   tcc → plc_logic_vN.so / .dll
-                                      ▼
-                                   koffi load → C realtime thread
-                                      │
-                                      ▼
-                              Modbus TCP :5020 + plant simulator
+PORT=8080 npm start
 ```
 
-## Требования
+Команды сборки toolchain и GitHub Actions перечислены в историческом README проекта; перед их использованием сверить наличие и актуальность `scripts/` и workflow-файлов.
 
-- Node.js ≥ 18
-- Тулчейн (см. выше)
-- Linux / Windows x64 (ARM64 / ARMv7 — после кросс-сборки)
+## 11. Проверки и матрица совместимости
 
-## Лицензия
+### 11.1 Проверки пакета 2026-12-06
 
-MIT
+Согласно `PATCH_NOTES.md` пакета исправлений:
 
+| Проверка | Результат в среде подготовки пакета |
+|---|---|
+| `node --check index.js` | Пройдена |
+| `node --check codegen.js` | Пройдена |
+| Сгенерированный C: GCC, `-std=c99 -Wall -Wextra -Werror -pthread` | Пройдена |
+| Сгенерированный C: Clang, `-std=c99 -Wall -Wextra -Werror -pthread` | Пройдена |
+| Native Start → Pause → повторный Pause → Resume → немедленный Pause → Stop | Пройдена на Linux |
+| SharedArrayBuffer BigInt / LINT round-trip | Пройдена |
+| Генерация C с IEC variable access macros | Пройдена на тестовом MatIEC-compatible stub |
+
+### 11.2 Что не подтверждено
+
+- Точная сборка и запуск на пользовательском TinyCC `0.9.28rc` для macOS ARM64 не проверялись в среде подготовки пакета.
+- Windows native build в этой среде не проверялся.
+- Linux GCC/Clang тесты не заменяют тестирование конкретного TinyCC на целевой машине.
+- Нельзя считать runtime сертифицированным hard real-time, safety PLC или fail-safe контроллером.
+
+### 11.3 Рекомендуемый smoke test на целевой машине
+
+На тестовом проекте, без подключения к опасному технологическому процессу:
+
+1. Compile → Start.
+2. Проверить изменение входа и чтение выхода.
+3. Pause → повторный Pause → Resume → немедленный Pause.
+4. Stop и повторный Start.
+5. Проверить RETAIN после Stop/Start.
+6. Online Change без изменения layout.
+7. Online Change с добавлением/удалением переменной.
+8. Проверить сценарий ошибки новой сборки и сценарий rollback.
+9. Проверить BigInt-переменные, если они используются в проекте.
+
+## 12. Известные ограничения и технический долг
+
+1. Online Change — restart-based, не zero-downtime.
+2. State migration ограничена скалярными переменными, видимыми в `VARIABLES.csv`; скрытое состояние FB/timers не переносится полностью.
+3. Rollback Online Change best-effort.
+4. Нет подтверждённого hard real-time и сертифицированного safety/watchdog механизма.
+5. Входы сейчас определяются по `IN_` префиксу и RETAIN; это нужно развивать в полноценную I/O mapping модель.
+6. CSV parser опирается на конкретную структуру MatIEC `VARIABLES.csv`; требуется набор fixture-тестов для разных версий/вариантов POU.
+7. BigInt требует явной сериализации в RETAIN и JSON API.
+8. Native ABI необходимо тестировать отдельно на macOS, Linux и Windows, включая различия ширины типов C.
+9. Native pause/stop не должны зависать бесконечно; тайм-аут Pause реализован, но отдельные fault-injection тесты на зависание scan thread полезны.
+10. Каталог функций `bundler.js`, `retain.js`, `server.js`, `modbus.js`, UI и scripts остаётся неполным до просмотра этих файлов.
+
+## 13. Правила дальнейшей разработки и обновления документа
+
+README — обязательный инженерный артефакт проекта. При каждом существенном изменении кода обновлять соответствующие разделы этого документа.
+
+### 13.1 Что обновлять при изменении кода
+
+- Новый модуль: добавить его в каталог файлов, архитектуру и зависимости.
+- Новая/изменённая функция: обновить каталог функций, параметры, результат, побочные эффекты и связи.
+- Изменение ABI или Shared Memory: обновить таблицы offsets, сигнатуры и обе стороны C/JS контракта.
+- Изменение lifecycle: обновить алгоритмы Start/Stop/Pause/Online Change и сценарии ошибок.
+- Изменение протокола/API: обновить маршруты, payload и карту регистров.
+- Новая проверка: записать точную среду, команду, результат и непроверенные платформы.
+- Исправление ошибки: добавить запись в историю с причиной и способом проверки.
+
+### 13.2 Статусы утверждений
+
+Использовать следующие маркеры:
+
+- **Проверено по коду** — соответствующая версия исходника просмотрена.
+- **Проверено тестом** — тест реально выполнен; указать платформу и инструмент.
+- **Подтверждено на целевой машине** — пользователь выполнил тест на своём устройстве.
+- **Требует проверки** — есть основание ожидать такое поведение, но оно не подтверждено.
+- **Планируется** — функциональность ещё не реализована.
+
+Не переносить статус проверки с одной платформы на другую.
+
+### 13.3 Как продолжать работу в новом диалоге
+
+Для быстрого восстановления контекста достаточно передать:
+
+1. Этот `README.md`.
+2. Исходник модуля, который требуется менять.
+3. Только непосредственные зависимости, если изменение затрагивает их контракт.
+4. Ошибку/лог/тестовый проект, если задача связана с воспроизведением дефекта.
+
+Перед изменением кода сначала сверить исходники с описанной здесь версией. Если код отличается от README, считать актуальный исходник источником истины, выяснить расхождение и обновить документацию. Не предполагать, что файлы или функции из старых архивов совпадают с текущей рабочей копией.
+
+## 14. История изменений документа и архитектурных решений
+
+| Дата | Изменение | Основание / статус |
+|---|---|---|
+| 2026-12-06 | Зафиксирован архитектурный обзор и каталог функций `index.js` / `codegen.js`; описаны Shared Memory, native ABI, scan lifecycle, Online Change, проверки и ограничения | По исходникам из `SoftPLC_fixed_2026-12-06.zip` и текущему README |
+| 2026-12-06 | Online Change описан как контролируемый перезапуск native scan thread с ограниченным state migration и best-effort rollback | Соответствует текущей реализации `index.js`; не zero-downtime |
+| 2026-12-06 | Зафиксирован порядок Stop: остановка listener, native stop/join, обнуление ссылок Bridge/Koffi до unload | Соответствует исправленному `index.js`; пользователь ранее подтвердил исправление Stop |
 
 ---
 
-## Инженерный контекст и текущее состояние разработки
+## Приложение A. Минимальный набор исходников для следующих этапов
 
-> Этот раздел — рабочая памятка по фактически реализованной архитектуре и известным ограничениям. При дальнейших изменениях обновляйте его вместе с кодом, чтобы не потерять контекст между сессиями.
+| Задача | Минимальные файлы для передачи |
+|---|---|
+| Изменить PLC lifecycle / Online Change | `index.js`, `codegen.js`; при изменении RETAIN — `retain.js` |
+| Исправить разбор IEC-переменных | `codegen.js`, пример `VARIABLES.csv`, C output MatIEC; иногда `bundler.js` |
+| Добавить/исправить IEC язык или транслятор | `bundler.js`, пример проекта/POU и ожидаемый `bundle.st` |
+| Изменить RETAIN persistence | `retain.js`, `index.js`, `codegen.js` |
+| Изменить HTTP API / WebSocket | `server.js`, соответствующий участок `index.js` или `modbus.js` |
+| Изменить Modbus | `modbus.js`, `server.js`, описание mapping переменных |
+| Изменить Web-IDE | `index.html`, API-контракт из `server.js` |
+| Изменить toolchain build | соответствующий скрипт из `scripts/`, workflow и структура `bin/` |
 
-### Состояние на 2026-12-04
-
-- Пользователь подтвердил: обновлённый runtime **скомпилировался и запустился на целевой машине**.
-- Целевой компилятор пользователя: TinyCC `0.9.28rc` (сборка AArch64 Darwin, указанная ранее пользователем).
-- Это подтверждает успешную сборку и запуск, но само по себе ещё не подтверждает детерминизм цикла, отсутствие гонок под нагрузкой, корректность всех сценариев Online Change или промышленную надёжность.
-- В качестве рабочего компилятора C сохраняем TinyCC. Не добавлять GNU `__atomic_*`, inline assembly и предположения о поддержке C11 atomics без отдельной проверки конкретной сборки TCC.
-
-### Runtime и поток исполнения
-
-1. Node.js обслуживает проект, Web-IDE, HTTP/WebSocket API, компиляцию IEC, диагностику и внешние протоколы.
-2. `bundler.js` собирает IEC-проект в `bundle.st`.
-3. MatIEC (`iec2c`) генерирует C-код, конфигурационные файлы и `VARIABLES.csv`.
-4. `codegen.js` разбирает `VARIABLES.csv` и генерирует `plc_runtime.c` с C-мостом к SharedArrayBuffer.
-5. TinyCC собирает динамическую библиотеку (`.so`/`.dll`).
-6. `index.js` загружает библиотеку через Koffi. IEC-цикл выполняется в отдельном native C-потоке; Node.js не исполняет IEC-логику в JS event loop.
-7. `retain.js` отвечает за энергонезависимое сохранение RETAIN; `modbus.js` — за Modbus TCP; `server.js` — за API и WebSocket; `index.html` — за Web-IDE.
-
-### Межпоточная синхронизация
-
-Текущая версия C-runtime использует OS mutex для доступа к общей памяти:
-
-- macOS/Linux: `pthread_mutex_t`;
-- Windows: `SRWLOCK`.
-
-Экспортируемые функции native-библиотеки:
-
-- `plc_shm_lock()`;
-- `plc_shm_unlock()`.
-
-`index.js` получает эти функции через Koffi и передаёт их в `createMemoryBridge(meta, fns)`. Операции JS Bridge чтения/записи разделяемой памяти выполняются под этим mutex. C-поток также блокирует доступ при чтении входов, записи выходов и обновлении диагностических полей.
-
-Не возвращаться к схеме, где `volatile`, compiler barrier или обычные чтения/записи payload объявляются достаточной синхронизацией между C и JS. Также не использовать `Atomics.waitAsync` как обязательный механизм пробуждения цикла. Текущий JS listener использует polling примерно 10 мс; это канал обновления UI, а не период PLC scan.
-
-### Контракт `codegen.js` ↔ `index.js`
-
-`createMemoryBridge(meta, fns, existingSab?)` требует native-функции `plc_shm_lock` и `plc_shm_unlock`. Bridge предоставляет:
-
-- `writeInputs(values)` — запись только в `meta.inputs`;
-- `readOutputs()` — чтение выходного отображения;
-- `readRetainSnapshot()` — чтение RETAIN-переменных из выходного отображения;
-- `readDiagnostics()` — `outSeq`, `inSeq`, `lastScanUs`, `maxScanUs`, `overrunCount`, `targetCycleUs`, `lastJitterUs`;
-- `resetDiagnostics()` — запрос сброса `maxScanUs` через `cmd_flags`.
-
-Порядок старта важен: сначала загрузить библиотеку и связать `fns`, затем создать Bridge, после этого вызвать `plc_start()`.
-
-`compileProject()` не должен удалять весь `workDir`: в каталоге могут находиться динамические библиотеки, которые ещё загружены процессом. Выходные библиотеки версионируются.
-
-### Online Change: фактические ограничения
-
-Текущие названия режимов API исторически оптимистичны и не должны трактоваться как гарантия непрерывности:
-
-- `hot_swap_zero_downtime`: на практике pause → получение tick → stop native thread → unload старой библиотеки → bind новой → запуск нового native thread с прежним SharedArrayBuffer. Поток ПЛК останавливается; это не zero-downtime.
-- При старте новой библиотеки выполняется `config_init__()`. Поэтому обычные IEC-переменные и внутреннее состояние FB могут сброситься даже при одинаковой раскладке памяти.
-- `state_migrated`: сейчас переносится снимок старого `readOutputs()` в `writeInputs()` нового Bridge. Это ограниченный перенос совпавших по имени входов/RETAIN, а не экспорт полного состояния ПЛК.
-- Полноценные `plc_export_state()` / `plc_import_state()` пока не реализованы. Нет гарантированного переноса внутренних VAR, состояний TON/TOF/TP, экземпляров FB, таймеров и состояния шагов SFC.
-
-Не заявлять zero-downtime и полную state migration, пока это не реализовано и не покрыто тестами. Следующий крупный этап — спроектировать версионируемый state snapshot и безопасный экспорт/импорт IEC-состояния, включая FB и таймеры. Нужно определить политику для несовместимых типов, удалённых/переименованных переменных и изменившейся структуры FB.
-
-### Диагностика и период цикла
-
-C-runtime публикует:
-
-- `last_scan_us` — длительность последнего скана;
-- `max_scan_us` — максимальная длительность;
-- `overrun_count` — число сканов, превысивших период;
-- `target_cycle_us` — целевой период;
-- `last_jitter_us` — отклонение старта скана от планового времени;
-- `out_seq` / `in_seq` — счётчики обновления данных.
-
-Наличие счётчиков не означает, что реализован fail-safe watchdog. Отдельно спроектировать реакцию на длительный overrun, зависание логики, потерю связи и отказ native thread.
-
-### Известные задачи / порядок дальнейшей работы
-
-1. **Тесты runtime после подтверждённого запуска:** start/stop/restart, pause/resume, многократная запись входов, чтение выходов, RETAIN restore/save, диагностика, длительный прогон с контролем jitter/overrun.
-2. **ABI и жизненный цикл:** проверить сигнатуры Koffi и передачу буфера на целевой Node.js/macOS ARM64; обработать ошибки `pthread_create`/`CreateThread`, повторный старт и корректное освобождение mutex/библиотек.
-3. **Полноценный Online Change:** спроектировать state snapshot/export/import, затем тесты совместимости layout и миграции.
-4. **RT-поведение:** измерить jitter/overrun под нагрузкой; отдельно определить допустимые пределы и поведение при нарушении deadline. Не обещать hard real-time на обычной desktop OS.
-5. **Modbus TCP:** проверить TCP stream fragmentation/coalescing, MBAP length, exception responses, лимиты кадров и malformed packets.
-6. **IEC 61131-3 coverage:** расширять и тестировать семантику ST/SFC/FBD/LD/IL; не считать упрощённые транспиляторы полной реализацией стандарта.
-7. **Безопасность:** проверить HTTP API authentication/authorization, сетевую привязку Modbus и безопасные настройки по умолчанию.
-
-### Правила дальнейшей работы с проектом
-
-- Перед правками читать актуальные файлы проекта, а не полагаться только на эту памятку или старые фрагменты из чата.
-- Сохранять существующий интерфейс между `codegen.js`, `index.js`, `retain.js` и `server.js`; если контракт меняется, обновлять все стороны и тесты в одном изменении.
-- После изменений выполнять `node --check`, unit/smoke-тесты и сборку целевым TinyCC. Отдельно отмечать, какие проверки действительно выполнены, а какие только запланированы.
-- Не называть runtime промышленно сертифицированным или hard real-time. Это инженерный прототип/платформа разработки, пока не пройдены отдельные safety, security и determinism проверки.
-
-
-### Исправление жизненного цикла native-библиотеки при Stop (2026-12-04)
-
-Обнаружен риск use-after-unload в `SoftPlcEngine.stop()`: после `this.lib.unload()` поля `this.bridge` и `this.fns` ранее оставались доступными. `createMemoryBridge()` замыкает Koffi-функции `plc_shm_lock()` / `plc_shm_unlock()`, поэтому последующий HTTP/WebSocket polling через `readOutputs()`, `getDiagnostics()` или `resetDiagnostics()` мог вызвать native-функцию из уже выгруженной библиотеки и привести к `SIGSEGV`.
-
-Изменённый порядок остановки в `index.stop-fix.js`:
-
-1. Сохранить локальные ссылки на `lib`, `fns`, `bridge`.
-2. Отключить JS listener через `isRunning = false` и остановить RETAIN autosave.
-3. Вызвать `plc_pause()` и читать RETAIN snapshot только после возврата из pause (native thread подтвердил границу скана).
-4. В любом случае вызвать `plc_stop()` для остановки и join native thread.
-5. Обнулить `bridge`, `fns`, `lib`, `meta`, чтобы последующие API-запросы получили безопасные `null`/пустые результаты.
-6. Только после этого вызвать `lib.unload()`.
-
-`readOutputs()` после остановки должен вернуть `{}`, `getDiagnostics()` — `null`, `resetDiagnostics()` — ничего не делать, поскольку `bridge` уже `null`. Ошибки этапов остановки не должны пропускать вызов `plc_stop()`.
-
-Статус проверки: `node --check index.stop-fix.js` выполнен; полное воспроизведение на целевой macOS ARM64/TinyCC и длительный тест повторных start/stop должны быть выполнены на машине пользователя. Этот патч устраняет найденный в JS-контракте use-after-unload риск, но без native crash backtrace нельзя утверждать, что он единственная причина SIGSEGV.
+**Текущая базовая точка:** `index.js` и `codegen.js` из пакета `SoftPLC_fixed_2026-12-06.zip`. Перед применением дальнейших патчей проверить, что рабочая копия действительно содержит эти версии.

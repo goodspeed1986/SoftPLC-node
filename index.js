@@ -116,6 +116,10 @@ class SoftPlcEngine {
         this.onCycleCallback = null;
         this.onOverrunCallback = null;
         this._buildVersion = 0;
+        this.libPath = null;
+        this._listenerToken = 0;
+        this.lastListenerError = null;
+        this.onErrorCallback = null;
 
         fs.mkdirSync(this.workDir, { recursive: true });
     }
@@ -210,18 +214,22 @@ class SoftPlcEngine {
 
     _bindLibrary(libPath) {
         const lib = koffi.load(libPath);
-        return {
-            lib,
-            fns: {
+        try {
+            const fns = {
                 plc_start: lib.func('void plc_start(void* ptr, unsigned long start_tick)'),
-                plc_pause: lib.func('void plc_pause()'),
+                plc_pause: lib.func('int plc_pause()'),
                 plc_resume: lib.func('void plc_resume()'),
                 plc_get_tick: lib.func('unsigned long plc_get_tick()'),
                 plc_stop: lib.func('void plc_stop()'),
-                                plc_shm_lock: lib.func('void plc_shm_lock()'),
+                plc_is_running: lib.func('int plc_is_running()'),
+                plc_shm_lock: lib.func('void plc_shm_lock()'),
                 plc_shm_unlock: lib.func('void plc_shm_unlock()')
-            }
-        };
+            };
+            return { lib, fns };
+        } catch (err) {
+            try { lib.unload(); } catch (_) {}
+            throw err;
+        }
     }
 
     _cleanCurrentProjectBuildDir() {
@@ -239,26 +247,56 @@ class SoftPlcEngine {
      * Холодный старт ПЛК с автоматическим восстановлением RETAIN-переменных с диска
      */
     start(projectDir) {
-        const { outLibPath, meta } = this.compileProject(projectDir);
-        const { lib, fns } = this._bindLibrary(outLibPath);
-
-        this.meta = meta;
-        this.lib = lib;
-        this.fns = fns;
-        this.bridge = createMemoryBridge(meta, fns);
-
-        const savedRetain = this.retainManager.load();
-        if (Object.keys(savedRetain).length > 0) {
-            this.bridge.writeInputs(savedRetain);
-            console.log('[Retain] Восстановлены энергонезависимые переменные:', savedRetain);
+        if (this.isRunning || this.lib) {
+            throw new Error('SoftPLC уже запущен или находится в процессе остановки');
         }
 
-        this.fns.plc_start(this.bridge.sharedBuf, 0);
-        this.isRunning = true;
-        this.isPaused = false;
+        const { outLibPath, meta } = this.compileProject(projectDir);
+        let lib = null;
+        let fns = null;
+        let bridge = null;
+        try {
+            ({ lib, fns } = this._bindLibrary(outLibPath));
+            bridge = createMemoryBridge(meta, fns);
 
-        this.retainManager.startAutoSave(() => this.bridge.readRetainSnapshot());
-        this._startListenerLoop();
+            const savedRetain = this.retainManager.load();
+            if (Object.keys(savedRetain).length > 0) {
+                bridge.writeInputs(savedRetain);
+                console.log('[Retain] Восстановлены энергонезависимые переменные:', savedRetain);
+            }
+
+            this.lib = lib;
+            this.fns = fns;
+            this.meta = meta;
+            this.bridge = bridge;
+            this.libPath = outLibPath;
+
+            fns.plc_start(bridge.sharedBuf, 0);
+            if (!fns.plc_is_running()) {
+                throw new Error('Native PLC thread не запустился (plc_is_running=false)');
+            }
+
+            this.isRunning = true;
+            this.isPaused = false;
+            this.retainManager.startAutoSave(() => {
+                if (!this.bridge) return {};
+                return this.bridge.readRetainSnapshot();
+            });
+            const token = ++this._listenerToken;
+            this._startListenerLoop(token, bridge);
+        } catch (err) {
+            this.isRunning = false;
+            this.isPaused = false;
+            this.retainManager.stopAutoSave();
+            try { if (fns) fns.plc_stop(); } catch (_) {}
+            this.bridge = null;
+            this.fns = null;
+            this.lib = null;
+            this.meta = null;
+            this.libPath = null;
+            try { if (lib) lib.unload(); } catch (_) {}
+            throw err;
+        }
     }
 
     /**
@@ -272,43 +310,135 @@ class SoftPlcEngine {
             return { mode: 'cold_start' };
         }
 
+        // Подготавливаем новую библиотеку до остановки текущего PLC.
         const { outLibPath: newLibPath, meta: newMeta } = this.compileProject(projectDir);
-        const { lib: newLib, fns: newFns } = this._bindLibrary(newLibPath);
+        let newLib = null;
+        let newFns = null;
+        try {
+            ({ lib: newLib, fns: newFns } = this._bindLibrary(newLibPath));
+        } catch (err) {
+            try { if (newLib) newLib.unload(); } catch (_) {}
+            throw err;
+        }
 
-        // plc_pause() возвращается после подтверждения паузы scan-потока.
-        this.fns.plc_pause();
-        const savedTick = this.fns.plc_get_tick();
-        const stateSnapshot = this.bridge.readStateSnapshot();
-
-        this.fns.plc_stop();
-        this.lib.unload();
-
-        const sameMemoryLayout = (this.meta.signature === newMeta.signature);
-        const newBridge = createMemoryBridge(
-            newMeta,
-            newFns,
-            sameMemoryLayout ? this.bridge.sab : null
-        );
-        const migration = newBridge.writeStateSnapshot(stateSnapshot);
-
-        this.lib = newLib;
-        this.fns = newFns;
-        this.meta = newMeta;
-        this.bridge = newBridge;
-
-        // plc_init_only() calls config_init__(), then consumes staged state
-        // before the new native scan thread starts.
-        this.fns.plc_start(this.bridge.sharedBuf, savedTick);
-        this.isPaused = false;
-
-        return {
-            mode: 'state_restored',
-            tick: savedTick,
-            sameMemoryLayout,
-            restoredVariables: migration.restored,
-            skippedVariables: migration.skipped,
-            stateScope: 'scalar_variables_from_VARIABLES.csv'
+        const old = {
+            lib: this.lib,
+            fns: this.fns,
+            meta: this.meta,
+            bridge: this.bridge,
+            libPath: this.libPath
         };
+        let oldStopped = false;
+        let snapshot = null;
+        let savedTick = 0;
+        let rollbackBinding = null;
+
+        try {
+            if (!old.fns || !old.fns.plc_is_running()) {
+                throw new Error('Состояние Node.js и native PLC runtime рассинхронизировано');
+            }
+            if (old.fns.plc_pause() !== 1) {
+                throw new Error('Не удалось подтвердить паузу PLC scan-потока за 5 секунд');
+            }
+            this.isPaused = true;
+            savedTick = old.fns.plc_get_tick();
+            snapshot = old.bridge.readStateSnapshot();
+
+            old.fns.plc_stop();
+            oldStopped = true;
+            if (old.fns.plc_is_running()) {
+                throw new Error('Старый PLC thread не остановился после plc_stop()');
+            }
+            old.lib.unload();
+
+            const sameMemoryLayout = old.meta.signature === newMeta.signature;
+            const newBridge = createMemoryBridge(
+                newMeta,
+                newFns,
+                sameMemoryLayout ? old.bridge.sab : null
+            );
+            const migration = newBridge.writeStateSnapshot(snapshot);
+
+            newFns.plc_start(newBridge.sharedBuf, savedTick);
+            if (!newFns.plc_is_running()) {
+                throw new Error('Новая native PLC thread не запустилась');
+            }
+
+            this.lib = newLib;
+            this.fns = newFns;
+            this.meta = newMeta;
+            this.bridge = newBridge;
+            this.libPath = newLibPath;
+            this.isRunning = true;
+            this.isPaused = false;
+            const listenerToken = ++this._listenerToken;
+            this._startListenerLoop(listenerToken, newBridge);
+
+            return {
+                mode: 'state_restored',
+                tick: savedTick,
+                sameMemoryLayout,
+                restoredVariables: migration.restored,
+                skippedVariables: migration.skipped,
+                stateScope: 'scalar_variables_from_VARIABLES.csv'
+            };
+        } catch (updateError) {
+            // Если старый PLC ещё работает, просто снимаем паузу.
+            if (!oldStopped) {
+                const oldStillRunning = !!(old.fns && old.fns.plc_is_running());
+                if (oldStillRunning) {
+                    try { old.fns.plc_resume(); } catch (_) {}
+                }
+                this.isRunning = oldStillRunning;
+                this.isPaused = false;
+                try { newLib.unload(); } catch (_) {}
+                throw updateError;
+            }
+
+            // После остановки старого потока выполняем rollback из прежней .so.
+            try {
+                try { newFns.plc_stop(); } catch (_) {}
+                try { newLib.unload(); } catch (_) {}
+
+                rollbackBinding = this._bindLibrary(old.libPath);
+                const rollbackBridge = createMemoryBridge(old.meta, rollbackBinding.fns, old.bridge.sab);
+                rollbackBridge.writeStateSnapshot(snapshot || {});
+                rollbackBinding.fns.plc_start(rollbackBridge.sharedBuf, savedTick);
+                if (!rollbackBinding.fns.plc_is_running()) {
+                    throw new Error('Rollback library загружена, но PLC thread не запустился');
+                }
+
+                this.lib = rollbackBinding.lib;
+                this.fns = rollbackBinding.fns;
+                this.meta = old.meta;
+                this.bridge = rollbackBridge;
+                this.libPath = old.libPath;
+                this.isRunning = true;
+                this.isPaused = false;
+                const listenerToken = ++this._listenerToken;
+                this._startListenerLoop(listenerToken, rollbackBridge);
+                throw new Error(`Online Change отменён; старая версия восстановлена. Причина: ${updateError.message}`);
+            } catch (rollbackError) {
+                if (rollbackError.message && rollbackError.message.startsWith('Online Change отменён;')) {
+                    throw rollbackError;
+                }
+                if (rollbackBinding) {
+                    try { rollbackBinding.fns.plc_stop(); } catch (_) {}
+                    try { rollbackBinding.lib.unload(); } catch (_) {}
+                }
+                this.isRunning = false;
+                this.isPaused = false;
+                this.bridge = null;
+                this.fns = null;
+                this.lib = null;
+                this.meta = null;
+                this.libPath = null;
+                throw new Error(
+                    `Online Change завершился ошибкой: ${updateError.message}. ` +
+                    `Rollback также не удался: ${rollbackError.message}`
+                );
+            }
+        }
     }
 
     writeInputs(obj) {
@@ -327,27 +457,50 @@ class SoftPlcEngine {
         if (this.bridge) this.bridge.resetDiagnostics();
     }
 
-    async _startListenerLoop() {
-        let lastOutSeq = this.bridge.readDiagnostics().outSeq;
-        let lastOverruns = 0;
+    async _startListenerLoop(token = this._listenerToken, bridge = this.bridge) {
+        try {
+            let lastOutSeq = bridge.readDiagnostics().outSeq;
+            let lastOverruns = 0;
 
-        while (this.isRunning) {
-            // Polling вместо Atomics.waitAsync/futex. Полезные данные защищает native mutex.
-            await new Promise(resolve => setTimeout(resolve, 10));
-            if (!this.isRunning || !this.bridge) break;
+            while (this.isRunning && token === this._listenerToken) {
+                await new Promise(resolve => setTimeout(resolve, 10));
+                if (!this.isRunning || token !== this._listenerToken) break;
 
-            const diag = this.bridge.readDiagnostics();
-            if (diag.outSeq === lastOutSeq) continue;
-            lastOutSeq = diag.outSeq;
+                const diag = bridge.readDiagnostics();
+                if (diag.outSeq === lastOutSeq) continue;
+                lastOutSeq = diag.outSeq;
 
-            if (diag.overrunCount > lastOverruns) {
-                lastOverruns = diag.overrunCount;
-                if (this.onOverrunCallback) this.onOverrunCallback(diag);
+                if (diag.overrunCount > lastOverruns) {
+                    lastOverruns = diag.overrunCount;
+                    if (this.onOverrunCallback) {
+                        try { this.onOverrunCallback(diag); }
+                        catch (err) { this._reportListenerError(err, 'onOverrunCallback'); }
+                    }
+                }
+
+                if (this.onCycleCallback) {
+                    try { this.onCycleCallback(bridge.readOutputs(), diag); }
+                    catch (err) { this._reportListenerError(err, 'onCycleCallback'); }
+                }
             }
+        } catch (err) {
+            this._reportListenerError(err, 'listener');
+        }
+    }
 
-            if (this.onCycleCallback) {
-                this.onCycleCallback(this.bridge.readOutputs(), diag);
+    _reportListenerError(err, source) {
+        this.lastListenerError = {
+            source,
+            message: err && err.message ? err.message : String(err),
+            timestamp: new Date().toISOString()
+        };
+        if (this.onErrorCallback) {
+            try { this.onErrorCallback(err, source); }
+            catch (callbackError) {
+                console.error('[SoftPLC] onErrorCallback failed:', callbackError);
             }
+        } else {
+            console.error(`[SoftPLC] ${source} error:`, err);
         }
     }
 
@@ -364,13 +517,13 @@ class SoftPlcEngine {
         // Сначала запрещаем JS listener выполнять новые чтения.
         this.isRunning = false;
         this.isPaused = false;
+        this._listenerToken++;
         this.retainManager.stopAutoSave();
 
         if (fns) {
             let paused = false;
             try {
-                fns.plc_pause();
-                paused = true;
+                paused = fns.plc_pause() === 1;
             } catch (err) {
                 stopError = err;
             }
@@ -387,10 +540,23 @@ class SoftPlcEngine {
 
             // Даже если pause/snapshot завершились ошибкой, обязательно
             // просим native thread остановиться и дожидаемся его join внутри C.
+            let nativeStopped = false;
             try {
                 fns.plc_stop();
+                nativeStopped = fns.plc_is_running() === 0;
             } catch (err) {
                 if (!stopError) stopError = err;
+            }
+
+            // Если Pause не подтвердился, plc_stop() всё равно делает join.
+            // После успешного join финальный RETAIN-снимок уже безопасен.
+            if (!paused && nativeStopped && bridge) {
+                try {
+                    const finalRetain = bridge.readRetainSnapshot();
+                    this.retainManager.save(finalRetain, true);
+                } catch (err) {
+                    if (!stopError) stopError = err;
+                }
             }
         }
 
@@ -401,6 +567,7 @@ class SoftPlcEngine {
         this.fns = null;
         this.lib = null;
         this.meta = null;
+        this.libPath = null;
 
         if (lib) {
             try {
@@ -416,7 +583,9 @@ class SoftPlcEngine {
     pause() {
         if (!this.isRunning || this.isPaused) return;
         if (this.fns && typeof this.fns.plc_pause === 'function') {
-            this.fns.plc_pause();
+            if (this.fns.plc_pause() !== 1) {
+                throw new Error('Native PLC не подтвердил Pause за 5 секунд');
+            }
         }
         this.isPaused = true;
     }
