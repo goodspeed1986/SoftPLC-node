@@ -5,6 +5,8 @@ const { WebSocketServer } = require('ws');
 const AdmZip = require('adm-zip');
 const { SoftPlcEngine } = require('./index');
 const { ModbusFieldBus } = require('./modbus');
+const { PluginHost } = require('./plugin-host');
+const { IoManager } = require('./io-manager');
 
 const PORT = process.env.PORT || 3002;
 const PROJECTS_DIR = path.join(__dirname, 'projects');
@@ -225,6 +227,17 @@ function applyForcedVarsToBridge() {
 }
 
 const modbus = new ModbusFieldBus(engine, { port: 5020 });
+
+// IntraSCADA equipment drivers run in isolated child processes. Network I/O is
+// deliberately kept outside the native IEC scan thread.
+const pluginHost = new PluginHost({ rootDir: __dirname });
+const pluginConfig = pluginHost.loadConfig();
+const ioManager = new IoManager({ engine, pluginHost, mappings: pluginConfig.mappings });
+let pluginStatus = { state: 'not_started' };
+pluginHost.on('data', items => ioManager.handlePluginData(items));
+pluginHost.on('status', status => { pluginStatus = status; console.log('[PluginHost]', status); });
+pluginHost.on('log', entry => console.log(`[Plugin:${entry.level || 'info'}]`, entry.message));
+pluginHost.on('procinfo', info => console.log('[Plugin:procinfo]', info));
 
 function readBodyBuffer(req) {
     return new Promise((resolve, reject) => {
@@ -647,6 +660,9 @@ function handleCycleCompleted(outputs, diag) {
         engine.onCycleCallback(freshOutputs, diag);
     }
 
+    // Queue output commands over IPC; never perform equipment I/O in native scan.
+    ioManager.publishOutputs(freshOutputs);
+
     const now = Date.now();
     if (now - lastCycleLogTime >= 500) {
         lastCycleLogTime = now;
@@ -688,6 +704,8 @@ function handleCycleCompleted(outputs, diag) {
         telemetry: diag,
         variables,
         plant: modbus.plant,
+        plugin: pluginStatus,
+        io: ioManager.getSnapshot(),
         modbus: {
             coils: Array.from(modbus.coils.slice(0, 8)),
             discreteInputs: Array.from(modbus.discreteInputs.slice(0, 8)),
@@ -783,7 +801,9 @@ function buildWsPacket() {
         isRunning: Boolean(engine.isRunning),
         isPaused: Boolean(engine.isPaused),
         telemetry: diag,
-        variables
+        variables,
+        plugin: pluginStatus,
+        io: ioManager.getSnapshot()
     });
 }
 
@@ -807,9 +827,26 @@ function broadcastState() {
         console.warn(`[SoftPLC] Стартовый проект "${activeProject}" ожидает компиляции в Web-IDE:`, err.message);
     }
     modbus.start();
+    try {
+        await pluginHost.start();
+    } catch (err) {
+        pluginStatus = { state: 'start_error', message: err.message };
+        console.error('[PluginHost] Start failed:', err);
+    }
     watchPlcCycles();
     setInterval(() => broadcastState(), 250);
     server.listen(PORT, () => {
         console.log(`[Web-IDE v1.7 IEC Multi-Lang (ST/SFC/FBD/IL/LD)] Открыто: http://localhost:${PORT}`);
     });
 })();
+
+async function shutdown(signal) {
+    console.log(`[SoftPLC] ${signal}: shutting down services...`);
+    try { await pluginHost.stop(); } catch (err) { console.error('[PluginHost] Stop failed:', err.message); }
+    try { if (engine.isRunning) engine.stop(); } catch (err) { console.error('[SoftPLC] Stop failed:', err.message); }
+    try { modbus.stop(); } catch (_) {}
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(1), 5000).unref();
+}
+process.once('SIGINT', () => shutdown('SIGINT'));
+process.once('SIGTERM', () => shutdown('SIGTERM'));

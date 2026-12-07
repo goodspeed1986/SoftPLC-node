@@ -3,6 +3,7 @@ PROGRAM PRG_Conveyor
         IN_StartBtn : BOOL;
         IN_StopBtn  : BOOL;
         IN_Fault    : BOOL;
+        IN_ModbusHolding0 : INT := 0;
     END_VAR
     VAR_OUTPUT
         OUT_Motor   : BOOL;
@@ -13,7 +14,10 @@ PROGRAM PRG_Conveyor
 CNT: INT:=0;
 CNT1: REAL;
 TEST1: REAL;
+Timer1 : TON;
+
     END_VAR
+
 CNT:=CNT+1;
 CNT1:=CNT1+1.0;
 TEST1:= TEST1 + 0.2;

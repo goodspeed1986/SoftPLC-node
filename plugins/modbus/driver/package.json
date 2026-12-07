@@ -1,0 +1,12 @@
+{
+  "name": "modbus",
+  "version": "0.4.5",
+  "description": "Modbus Master plugin for IH",
+  "main": "modbus.js",
+  "dependencies": {
+    "iconv-lite": "^0.6.3",
+    "modbus-serial": "^8.0.1"
+  },
+  "author": "INTRA",
+  "license": "MIT"
+}

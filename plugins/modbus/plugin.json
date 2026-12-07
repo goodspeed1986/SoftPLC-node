@@ -1,0 +1,7 @@
+{
+  "id": "modbus",
+  "name": "IntraSCADA Modbus v5",
+  "entry": "driver/index.js",
+  "config": "config.json",
+  "restart": { "maxAttempts": 5, "windowMs": 60000, "baseDelayMs": 1000 }
+}

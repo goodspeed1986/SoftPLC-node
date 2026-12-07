@@ -2,12 +2,14 @@ void PRG_CONVEYOR_init__(PRG_CONVEYOR *data__, BOOL retain) {
   __INIT_VAR(data__->IN_STARTBTN,__BOOL_LITERAL(FALSE),retain)
   __INIT_VAR(data__->IN_STOPBTN,__BOOL_LITERAL(FALSE),retain)
   __INIT_VAR(data__->IN_FAULT,__BOOL_LITERAL(FALSE),retain)
+  __INIT_VAR(data__->IN_MODBUSHOLDING0,0,retain)
   __INIT_VAR(data__->OUT_MOTOR,__BOOL_LITERAL(FALSE),retain)
   __INIT_VAR(data__->OUT_ALARM,__BOOL_LITERAL(FALSE),retain)
   __INIT_VAR(data__->RUNNING,__BOOL_LITERAL(FALSE),retain)
   __INIT_VAR(data__->CNT,0,retain)
   __INIT_VAR(data__->CNT1,0,retain)
   __INIT_VAR(data__->TEST1,0,retain)
+  TON_init__(&data__->TIMER1,retain);
 }
 
 // Code part

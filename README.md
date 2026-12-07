@@ -571,3 +571,87 @@ README — обязательный инженерный артефакт про
 | Изменить toolchain build | соответствующий скрипт из `scripts/`, workflow и структура `bin/` |
 
 **Текущая базовая точка:** `index.js` и `codegen.js` из пакета `SoftPLC_fixed_2026-12-06.zip`. Перед применением дальнейших патчей проверить, что рабочая копия действительно содержит эти версии.
+
+---
+
+## 17. IntraSCADA Plugin Host и I/O Manager (первый интеграционный слой)
+
+**Статус:** реализация подготовлена по исходникам `server.js`, `index.js` и плагина `ih-v5-modbus-plugin-5.6.10`; синтаксис и unit-тесты проверяются в поставляемом патче. Подключение к реальному Modbus slave и промышленная валидация ещё не выполнялись.
+
+### 17.1 Архитектура
+
+```text
+Modbus slave/device
+       ↕ Modbus TCP / RTU
+Original IntraSCADA Modbus driver (child process)
+       ↕ process IPC + compatible ih-plugin-api shim
+PluginHost (plugin-host.js)
+       ↕ data / onAct
+IoManager (io-manager.js)
+       ↕ SoftPlcEngine.writeInputs() / readOutputs()
+Native IEC PLC runtime
+```
+
+Драйвер запускается отдельным процессом Node.js через `child_process.fork()`. Его исходники под `plugins/modbus/driver/` сохраняются без изменений. `plugins/ih-plugin-api/index.js` реализует используемый этим драйвером минимум API: `params.get`, `channels.get/onChange`, `onAct`, `onCommand`, `sendData`, `sendWorkingState`, `sendResponse`, `log`, `exit`.
+
+### 17.2 I/O mapping
+
+Конфигурация: `plugins/modbus/config.json`.
+
+- `enabled`: по умолчанию `false`, чтобы примерный IP/адреса регистров не запускали соединение неожиданно.
+- `params`: параметры драйвера IntraSCADA.
+- `channels`: каналы в формате драйвера Modbus.
+- `mappings`: связь канала с IEC-переменной.
+
+Пример:
+
+```json
+{
+  "channelId": "1",
+  "variable": "IN_Temperature",
+  "direction": "input",
+  "scale": 0.1,
+  "offset": -5
+}
+```
+
+Для `input` преобразование: `IEC = plugin * scale + offset`; значение передаётся через `engine.writeInputs()` и принимается только если переменная есть в `engine.meta.inputs`. Для `output` преобразование обратное: `plugin = (IEC - offset) / scale`; команда отправляется через IPC в `onAct` драйвера, если значение изменилось. Нулевой `scale` для обратного преобразования заменяется на 1.
+
+Качество `chstatus` и timestamp сохраняются в snapshot I/O Manager. Автоматическое обнуление IEC-переменных при потере связи намеренно не выполняется: безопасное поведение при stale/bad quality должно быть задано отдельно на уровне конкретного проекта/сигнала.
+
+### 17.3 Установка и запуск
+
+```bash
+cd plugins/modbus/driver
+npm install --omit=dev
+```
+
+Затем настройте `plugins/modbus/config.json`, установите `enabled: true` и перезапустите SoftPLC. `plugin.json` задаёт entrypoint и политику перезапуска. Драйвер запускается только при наличии хотя бы одного канала. Перезапуски ограничены конфигурацией (по умолчанию до 5 в минуту с экспоненциальной задержкой).
+
+Для тестов интеграционного слоя:
+
+```bash
+npm run test:plugins
+```
+
+### 17.4 Ограничения первой версии
+
+- Поддерживается первый конкретный драйвер Modbus v5.6.10 и используемая им часть API; это ещё не полная реализация IntraSCADA Plugin API.
+- Конфигурация редактируется вручную в JSON; GUI-конфигуратор manifest/v5 пока не интегрирован.
+- `chstatus` сохраняется как исходное значение драйвера; универсальная интерпретация кодов качества пока не стандартизована.
+- Нет автоматического safe-state для stale/bad quality и нет подтверждения физического исполнения выходной команды на уровне технологического оборудования.
+- Проверка реального Modbus TCP/RTU устройства, адресации, endian/scale и поведения при обрыве связи обязательна до эксплуатации.
+- I/O Manager не выполняет сетевые запросы внутри native PLC scan thread; команды и данные передаются асинхронно через IPC.
+
+### 17.5 Новые файлы
+
+| Файл | Назначение |
+|---|---|
+| `plugin-host.js` | Запуск, IPC, логи, контроль и ограниченный restart дочернего плагина |
+| `io-manager.js` | Mapping channel ↔ IEC variable, scaling, snapshots, публикация outputs |
+| `plugins/ih-plugin-api/index.js` | Совместимый shim API IntraSCADA v5 |
+| `plugins/modbus/driver/` | Оригинальный Modbus plugin v5.6.10 |
+| `plugins/modbus/config.json` | Параметры, каналы и IEC mapping |
+| `plugins/modbus/plugin.json` | Метаданные запуска и restart policy |
+| `package.json` | Добавлен скрипт `npm run test:plugins` |
+| `test/plugin-integration.test.js` | Unit-тесты disabled path, IPC shim и I/O mapping |

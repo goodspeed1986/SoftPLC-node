@@ -1,0 +1,6 @@
+{
+    "id":"modbus",
+    "description":"Modbus plugin",
+    "cross":true,
+	"version":"5.6.10"
+}

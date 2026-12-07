@@ -72,16 +72,23 @@ typedef struct {
     uint8_t var_in_0; // IN_STARTBTN (BOOL) @ 32
     uint8_t var_in_1; // IN_STOPBTN (BOOL) @ 33
     uint8_t var_in_2; // IN_FAULT (BOOL) @ 34
-    uint8_t var_out_0; // IN_STARTBTN (BOOL) @ 35
-    uint8_t var_out_1; // IN_STOPBTN (BOOL) @ 36
-    uint8_t var_out_2; // IN_FAULT (BOOL) @ 37
-    uint8_t var_out_3; // OUT_MOTOR (BOOL) @ 38
-    uint8_t var_out_4; // OUT_ALARM (BOOL) @ 39
-    uint8_t var_out_5; // RUNNING (BOOL) @ 40
+    uint8_t _pad_35[1];
+    int16_t var_in_3; // IN_MODBUSHOLDING0 (INT) @ 36
+    uint8_t var_out_0; // IN_STARTBTN (BOOL) @ 38
+    uint8_t var_out_1; // IN_STOPBTN (BOOL) @ 39
+    uint8_t var_out_2; // IN_FAULT (BOOL) @ 40
     uint8_t _pad_41[1];
-    int16_t var_out_6; // CNT (INT) @ 42
-    float var_out_7; // CNT1 (REAL) @ 44
-    float var_out_8; // TEST1 (REAL) @ 48
+    int16_t var_out_3; // IN_MODBUSHOLDING0 (INT) @ 42
+    uint8_t var_out_4; // OUT_MOTOR (BOOL) @ 44
+    uint8_t var_out_5; // OUT_ALARM (BOOL) @ 45
+    uint8_t var_out_6; // RUNNING (BOOL) @ 46
+    uint8_t _pad_47[1];
+    int16_t var_out_7; // CNT (INT) @ 48
+    uint8_t _pad_50[2];
+    float var_out_8; // CNT1 (REAL) @ 52
+    float var_out_9; // TEST1 (REAL) @ 56
+    uint8_t var_out_10; // TIMER1_IN (BOOL) @ 60
+    uint8_t var_out_11; // TIMER1_Q (BOOL) @ 61
 } SharedMemoryLayout;
 #pragma pack(pop)
 
@@ -134,6 +141,7 @@ static void apply_inputs_from_shm(uint32_t* last_in_seq) {
     uint8_t tmp_var_in_0 = (uint8_t)0;
     uint8_t tmp_var_in_1 = (uint8_t)0;
     uint8_t tmp_var_in_2 = (uint8_t)0;
+    int16_t tmp_var_in_3 = (int16_t)0;
     uint32_t seq = 0;
     bool changed = false;
     SHM_LOCK();
@@ -142,6 +150,7 @@ static void apply_inputs_from_shm(uint32_t* last_in_seq) {
         tmp_var_in_0 = shm->var_in_0;
         tmp_var_in_1 = shm->var_in_1;
         tmp_var_in_2 = shm->var_in_2;
+        tmp_var_in_3 = shm->var_in_3;
         changed = true;
     }
     SHM_UNLOCK();
@@ -150,6 +159,7 @@ static void apply_inputs_from_shm(uint32_t* last_in_seq) {
                 __SET_VAR(STD_RESSOURCE__MAININST.,IN_STARTBTN,,(tmp_var_in_0 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
                 __SET_VAR(STD_RESSOURCE__MAININST.,IN_STOPBTN,,(tmp_var_in_1 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
                 __SET_VAR(STD_RESSOURCE__MAININST.,IN_FAULT,,(tmp_var_in_2 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
+                __SET_VAR(STD_RESSOURCE__MAININST.,IN_MODBUSHOLDING0,,tmp_var_in_3);
         *last_in_seq = seq;
     }
 }
@@ -159,12 +169,15 @@ static void write_outputs_to_shm(void) {
         shm->var_out_0 = (__GET_VAR(STD_RESSOURCE__MAININST.IN_STARTBTN,) ? 1 : 0);
         shm->var_out_1 = (__GET_VAR(STD_RESSOURCE__MAININST.IN_STOPBTN,) ? 1 : 0);
         shm->var_out_2 = (__GET_VAR(STD_RESSOURCE__MAININST.IN_FAULT,) ? 1 : 0);
-        shm->var_out_3 = (__GET_VAR(STD_RESSOURCE__MAININST.OUT_MOTOR,) ? 1 : 0);
-        shm->var_out_4 = (__GET_VAR(STD_RESSOURCE__MAININST.OUT_ALARM,) ? 1 : 0);
-        shm->var_out_5 = (__GET_VAR(STD_RESSOURCE__MAININST.RUNNING,) ? 1 : 0);
-        shm->var_out_6 = (int16_t)__GET_VAR(STD_RESSOURCE__MAININST.CNT,);
-        shm->var_out_7 = (float)__GET_VAR(STD_RESSOURCE__MAININST.CNT1,);
-        shm->var_out_8 = (float)__GET_VAR(STD_RESSOURCE__MAININST.TEST1,);
+        shm->var_out_3 = (int16_t)__GET_VAR(STD_RESSOURCE__MAININST.IN_MODBUSHOLDING0,);
+        shm->var_out_4 = (__GET_VAR(STD_RESSOURCE__MAININST.OUT_MOTOR,) ? 1 : 0);
+        shm->var_out_5 = (__GET_VAR(STD_RESSOURCE__MAININST.OUT_ALARM,) ? 1 : 0);
+        shm->var_out_6 = (__GET_VAR(STD_RESSOURCE__MAININST.RUNNING,) ? 1 : 0);
+        shm->var_out_7 = (int16_t)__GET_VAR(STD_RESSOURCE__MAININST.CNT,);
+        shm->var_out_8 = (float)__GET_VAR(STD_RESSOURCE__MAININST.CNT1,);
+        shm->var_out_9 = (float)__GET_VAR(STD_RESSOURCE__MAININST.TEST1,);
+        shm->var_out_10 = (__GET_VAR(STD_RESSOURCE__MAININST.TIMER1.IN,) ? 1 : 0);
+        shm->var_out_11 = (__GET_VAR(STD_RESSOURCE__MAININST.TIMER1.Q,) ? 1 : 0);
     SHM_UNLOCK();
 }
 
@@ -173,12 +186,15 @@ static void apply_state_from_shm(void) {
     uint8_t state_var_out_0 = (uint8_t)0;
     uint8_t state_var_out_1 = (uint8_t)0;
     uint8_t state_var_out_2 = (uint8_t)0;
-    uint8_t state_var_out_3 = (uint8_t)0;
+    int16_t state_var_out_3 = (int16_t)0;
     uint8_t state_var_out_4 = (uint8_t)0;
     uint8_t state_var_out_5 = (uint8_t)0;
-    int16_t state_var_out_6 = (int16_t)0;
-    float state_var_out_7 = (float)0;
+    uint8_t state_var_out_6 = (uint8_t)0;
+    int16_t state_var_out_7 = (int16_t)0;
     float state_var_out_8 = (float)0;
+    float state_var_out_9 = (float)0;
+    uint8_t state_var_out_10 = (uint8_t)0;
+    uint8_t state_var_out_11 = (uint8_t)0;
     bool restore = false;
     SHM_LOCK();
     restore = (shm->cmd_flags & 2U) != 0;
@@ -192,6 +208,9 @@ static void apply_state_from_shm(void) {
         state_var_out_6 = shm->var_out_6;
         state_var_out_7 = shm->var_out_7;
         state_var_out_8 = shm->var_out_8;
+        state_var_out_9 = shm->var_out_9;
+        state_var_out_10 = shm->var_out_10;
+        state_var_out_11 = shm->var_out_11;
         shm->cmd_flags &= ~2U;
     }
     SHM_UNLOCK();
@@ -200,12 +219,15 @@ static void apply_state_from_shm(void) {
         __SET_VAR(STD_RESSOURCE__MAININST.,IN_STARTBTN,,(state_var_out_0 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
         __SET_VAR(STD_RESSOURCE__MAININST.,IN_STOPBTN,,(state_var_out_1 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
         __SET_VAR(STD_RESSOURCE__MAININST.,IN_FAULT,,(state_var_out_2 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
-        __SET_VAR(STD_RESSOURCE__MAININST.,OUT_MOTOR,,(state_var_out_3 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
-        __SET_VAR(STD_RESSOURCE__MAININST.,OUT_ALARM,,(state_var_out_4 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
-        __SET_VAR(STD_RESSOURCE__MAININST.,RUNNING,,(state_var_out_5 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
-        __SET_VAR(STD_RESSOURCE__MAININST.,CNT,,state_var_out_6);
-        __SET_VAR(STD_RESSOURCE__MAININST.,CNT1,,state_var_out_7);
-        __SET_VAR(STD_RESSOURCE__MAININST.,TEST1,,state_var_out_8);
+        __SET_VAR(STD_RESSOURCE__MAININST.,IN_MODBUSHOLDING0,,state_var_out_3);
+        __SET_VAR(STD_RESSOURCE__MAININST.,OUT_MOTOR,,(state_var_out_4 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
+        __SET_VAR(STD_RESSOURCE__MAININST.,OUT_ALARM,,(state_var_out_5 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
+        __SET_VAR(STD_RESSOURCE__MAININST.,RUNNING,,(state_var_out_6 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
+        __SET_VAR(STD_RESSOURCE__MAININST.,CNT,,state_var_out_7);
+        __SET_VAR(STD_RESSOURCE__MAININST.,CNT1,,state_var_out_8);
+        __SET_VAR(STD_RESSOURCE__MAININST.,TEST1,,state_var_out_9);
+        __SET_VAR(STD_RESSOURCE__MAININST.,TIMER1.IN,,(state_var_out_10 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
+        __SET_VAR(STD_RESSOURCE__MAININST.,TIMER1.Q,,(state_var_out_11 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
     }
 }
 

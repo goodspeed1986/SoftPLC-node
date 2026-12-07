@@ -1,0 +1,71 @@
+{
+  "name": "modbus",
+  "description": "Modbus plugin (TCP, RTU, RTU over TCP)",
+  "single": 0,
+  "restartOnChannelsChange": 0,
+
+  "innerId":1,
+  "hasTryStartState":1,
+  "linkChstatus":1,
+  
+  "share_node_folder_fields":["r", "parentoffset", "unitid"],
+
+  "validator": {
+    "main": {
+      "host":{"IPv4": true},
+      "maxreadlen": { "min": 1, "max":125 },
+      "maxbitreadlen": { "min": 1, "max":2000 },
+      "port":{"notempty": true}
+    }
+  },
+  
+  "channel_folder_popup": {
+    "add": [
+      { "id": "channel_folder", "title": "$NewFolder" },
+      { "id": "channel_node_folder", "title": "$NewNode" },
+      { "id": "channel", "title": "$Channel" }
+    ],
+    "copypaste": true,
+    "delete": true
+  },
+
+  "channel_popup": {
+    "add": [{ "id": "channel", "title": "$Channel" }],
+    "copypaste": true,
+    "delete": true
+  },
+
+
+  "default_channel_node_folder": {
+    "foldertype": "node",
+    "chan": "$NewNode",
+    "unitid":1
+  },
+
+  "default_channel": {
+    "chan": "ch1",
+    "r":1,
+    "desc": "AO",
+    "vartype": "int16",
+    "wvartype": "int16",
+    "address": "0x0000",
+    "strlength": 1,
+    "manbo16": "be",
+    "offset": 0,
+    "unitid": 1,
+    "pollp": true,
+    "fcr": "3",
+    "fcw": "6",
+    "gr": true,
+    "usek": false,
+    "ks0": 0,
+    "ks": 100,
+    "kh0": 0,
+    "kh": 100
+  },
+
+  "ext": [{ "prop": "redundancy_state", "note": "Redundancy state", "vtype": "N" },
+            { "prop": "current_host", "note": "Current host", "vtype": "N" },
+            { "prop": "current_state", "note": "Current endpoint", "vtype": "N" }
+        ]
+}
