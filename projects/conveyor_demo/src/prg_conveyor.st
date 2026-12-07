@@ -15,7 +15,7 @@ CNT: INT:=0;
 CNT1: REAL;
 TEST1: REAL;
 Timer1 : TON;
-
+//dfgjgh
     END_VAR
 VAR_EXTERNAL
    gStart1 : BOOL;

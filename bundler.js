@@ -93,12 +93,38 @@ function stripStComments(code) {
     return out.join('');
 }
 
+// Маскирует строковые литералы для лексического поиска ключевых слов IEC.
+// Сами исходные строки не меняются; используется только при анализе структуры.
+function maskStStrings(source) {
+    const text = String(source || '');
+    const out = text.split('');
+    let quote = null;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (quote) {
+            if (ch !== '\n' && ch !== '\r') out[i] = ' ';
+            if (ch === quote) {
+                if (text[i + 1] === quote) {
+                    if (text[i + 1] !== '\n' && text[i + 1] !== '\r') out[i + 1] = ' ';
+                    i++;
+                } else {
+                    quote = null;
+                }
+            }
+        } else if (ch === "'" || ch === '"') {
+            quote = ch;
+            out[i] = ' ';
+        }
+    }
+    return out.join('');
+}
+
 /**
  * Извлекает декларации IEC из ST-текста. Это метаданные исходника:
  * MatIEC VARIABLES.csv не сохраняет VAR_INPUT/VAR_OUTPUT.
  */
 function extractVariableDeclarations(stFilesContent) {
-    const clean = stripStComments(stFilesContent);
+    const clean = maskStStrings(stripStComments(stFilesContent));
     const declarations = [];
     const pouRanges = [];
     const configurationMatch = clean.match(/\bCONFIGURATION\s+([A-Za-z_][A-Za-z0-9_]*)/i);
@@ -181,6 +207,82 @@ function extractVariableDeclarations(stFilesContent) {
 
 function escapeStComment(txt) {
     return String(txt || '').replace(/\(\*/g, '( *').replace(/\*\)/g, '* )');
+}
+
+/**
+ * Удаляет комментарии IEC 61131-3 из ST, не меняя длину текста и номера строк.
+ * Поддерживает // и вложенные (* ... *) комментарии. Маркеры внутри строк
+ * ('...' и "...") остаются обычным текстом. Переводы строк сохраняются.
+ */
+function stripStComments(source) {
+    const text = String(source || '');
+    const out = text.split('');
+    let i = 0;
+    let quote = null;
+
+    const blank = (index) => {
+        if (out[index] !== '\n' && out[index] !== '\r') out[index] = ' ';
+    };
+
+    while (i < text.length) {
+        const ch = text[i];
+        const next = text[i + 1];
+
+        if (quote) {
+            if (ch === quote) {
+                // IEC-строки экранируют кавычку удвоением.
+                if (next === quote) {
+                    i += 2;
+                    continue;
+                }
+                quote = null;
+            }
+            i++;
+            continue;
+        }
+
+        if (ch === "'" || ch === '"') {
+            quote = ch;
+            i++;
+            continue;
+        }
+
+        if (ch === '/' && next === '/') {
+            blank(i++);
+            blank(i++);
+            while (i < text.length && text[i] !== '\n' && text[i] !== '\r') blank(i++);
+            continue;
+        }
+
+        if (ch === '(' && next === '*') {
+            const start = i;
+            let depth = 1;
+            blank(i++);
+            blank(i++);
+            while (i < text.length && depth > 0) {
+                if (text[i] === '(' && text[i + 1] === '*') {
+                    depth++;
+                    blank(i++);
+                    blank(i++);
+                } else if (text[i] === '*' && text[i + 1] === ')') {
+                    depth--;
+                    blank(i++);
+                    blank(i++);
+                } else {
+                    blank(i++);
+                }
+            }
+            if (depth !== 0) {
+                const line = text.slice(0, start).split(/\r?\n/).length;
+                throw new Error(`Незакрытый комментарий (* ... *) в ST, строка ${line}`);
+            }
+            continue;
+        }
+
+        i++;
+    }
+
+    return out.join('');
 }
 
 /**
@@ -607,11 +709,14 @@ function bundleStProject(projectDir, outputBundlePath) {
     }
 
     const fullBundleText = bundleLines.join('\n');
-    const retainVarNames = extractRetainVarNames(fullBundleText);
-    const variableDeclarations = extractVariableDeclarations(fullBundleText);
+    // MatIEC/iec2c в используемой сборке не принимает комментарии в bundle.st.
+    // Заменяем их пробелами, сохраняя длину и все переводы строк для lineMap.
+    const compilerBundleText = stripStComments(fullBundleText);
+    const retainVarNames = extractRetainVarNames(compilerBundleText);
+    const variableDeclarations = extractVariableDeclarations(compilerBundleText);
 
     fs.mkdirSync(path.dirname(outputBundlePath), { recursive: true });
-    fs.writeFileSync(outputBundlePath, fullBundleText, 'utf-8');
+    fs.writeFileSync(outputBundlePath, compilerBundleText, 'utf-8');
 
     return {
         bundlePath: outputBundlePath,
@@ -680,6 +785,7 @@ module.exports = {
     bundleStProject,
     formatCompilerErrors,
     extractRetainVarNames,
+    stripStComments,
     extractVariableDeclarations,
     extractGvlBlocks,
     parseAndTranspileSource,

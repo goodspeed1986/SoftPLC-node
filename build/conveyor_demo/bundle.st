@@ -15,7 +15,7 @@ CNT: INT:=0;
 CNT1: REAL;
 TEST1: REAL;
 Timer1 : TON;
-
+        
     END_VAR
 VAR_EXTERNAL
    gStart1 : BOOL;
@@ -35,6 +35,7 @@ END_PROGRAM
 CONFIGURATION STD_CONF
 VAR_GLOBAL
 
+              
     gStart1 : BOOL := FALSE;
 END_VAR
     RESOURCE STD_RESSOURCE ON PLC
