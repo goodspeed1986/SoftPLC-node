@@ -29,7 +29,6 @@ TEST1:= TEST1 + 0.2;
     Motor := Running AND NOT Fault;
     Alarm := Fault;
 END_PROGRAM
-
 CONFIGURATION STD_CONF
     RESOURCE STD_RESSOURCE ON PLC
         TASK MainTask(INTERVAL := T#10ms, PRIORITY := 1);

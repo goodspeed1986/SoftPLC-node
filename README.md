@@ -117,6 +117,46 @@ Download the matching zip from the [Releases](../../releases) page and extract i
 **Это не zero-downtime hot-swap.** Native scan-поток останавливается и запускается заново. Миграция не гарантирует перенос скрытого состояния функциональных блоков, TON/CTU и других внутренних структур MatIEC. `config_init__()` может инициализировать обычные IEC-переменные заново. RETAIN обрабатывается отдельным механизмом.
 
 
+## Global Variable Lists (GVL)
+
+В SoftPLC глобальные переменные проекта хранятся в отдельных GVL-файлах. Поддерживаются расширения `.gvl` и `.st` с именем `GVL_*.st`. Такой файл содержит один блок `VAR_GLOBAL ... END_VAR` и не является самостоятельным POU MatIEC.
+
+Пример `GVL_Process.gvl`:
+
+```iecst
+VAR_GLOBAL
+    gStart       : BOOL := FALSE;
+    gStop        : BOOL := FALSE;
+    gTemperature : REAL := 0.0;
+    gMotor       : BOOL := FALSE;
+END_VAR
+```
+
+Для доступа из PROGRAM/FUNCTION_BLOCK используется стандартное объявление `VAR_EXTERNAL` с совпадающими именем и IEC-типом:
+
+```iecst
+PROGRAM PRG_Conveyor
+    VAR_EXTERNAL
+        gStart : BOOL;
+        gMotor : BOOL;
+    END_VAR
+
+    IF gStart THEN
+        gMotor := TRUE;
+    ELSE
+        gMotor := FALSE;
+    END_IF;
+END_PROGRAM
+```
+
+При сборке `bundler.js` переносит объявления GVL внутрь единственной `CONFIGURATION` перед `RESOURCE`. Несколько GVL-файлов объединяются в один блок `VAR_GLOBAL`. Если `CONFIGURATION` уже содержит `VAR_GLOBAL`, объявления GVL добавляются в существующий блок. Блоки GVL должны иметь совместимый модификатор (`CONSTANT`, `RETAIN`, `NON_RETAIN`); в текущей реализации один GVL-файл содержит ровно один `VAR_GLOBAL` блок. Для компиляции GVL необходима ровно одна `CONFIGURATION`.
+
+MatIEC требует `VAR_EXTERNAL` в каждом POU, который обращается к глобальной переменной. Тип и имя должны совпадать с объявлением в GVL. Это стандартная семантика IEC 61131-3.
+
+Текущая граница реализации: scalar globals из `TYPE_MAP` попадают в `meta.globalVariables`, `meta.variableRegistry` и выходной снимок Runtime. Native C Runtime читает их через MatIEC accessor `__GET_GLOBAL_<NAME>()`; перенос состояния при Online Change записывает значение через тот же accessor с проверкой forced-флага. `VAR_EXTERNAL` не создаёт дублирующую переменную в реестре. Массивы, структуры и FB-глобалы пока не включены в scalar bridge.
+
+**Пока не реализовано:** запись глобальных переменных из Plugin Host/I/O Mapping; автоматическая генерация `VAR_EXTERNAL`; полноценное связывание `%I/%Q` с образом I/O; гарантированное восстановление GVL `RETAIN` через текущий RETAIN bridge. Эти задачи остаются отдельным этапом. Объявление `AT %I/%Q` извлекается в метаданные, но само по себе ещё не означает, что физический адрес обслуживается Runtime.
+
 ## IEC variable metadata / I/O direction
 
 `bundler.js` до вызова MatIEC извлекает декларации из ST-бандла и возвращает `variableDeclarations` вместе с `retainVarNames`. Это необходимо, потому что используемый `VARIABLES.csv` MatIEC сохраняет строки переменных как `VAR` и не позволяет восстановить исходный раздел `VAR_INPUT` / `VAR_OUTPUT`.
@@ -139,12 +179,13 @@ Download the matching zip from the [Releases](../../releases) page and extract i
 
 `isPhysicalIoCandidate` помечает интерфейсные переменные `VAR_INPUT` / `VAR_OUTPUT` / `VAR_IN_OUT` POU типа PROGRAM. Это кандидат на привязку к физическому I/O, а не автоматическое подключение к устройству. Привязка каналов Modbus/Plugin должна задаваться отдельно через I/O mapping.
 
-**Ограничение VAR_GLOBAL:** декларации `VAR_GLOBAL` уже собираются в метаданные исходника, но фактическое присутствие и C-доступность таких переменных зависят от того, как конкретная версия MatIEC экспортирует их в `VARIABLES.csv` и генерирует C-символы. В текущем приложенном `VARIABLES.csv` глобальных переменных нет, поэтому их runtime-доступ пока не подтверждён и не должен считаться реализованным.
+`VAR_GLOBAL` обрабатывается отдельным путём: глобальные scalar-переменные не требуют наличия строки в `VARIABLES.csv`, так как MatIEC генерирует для них глобальные accessor-функции. Реальная компиляция GVL на конкретной поставке MatIEC/TinyCC должна быть проверена на целевой машине; синтетические тесты проверяют bundling, метаданные и формируемые C-accessor выражения, но не заменяют интеграционную сборку.
 
-Для проверки извлечения и сопоставления метаданных:
+Проверки:
 
 ```bash
 node test/variable-metadata.test.js
+node test/gvl.test.js
 ```
 
 ## Web-IDE
@@ -218,3 +259,14 @@ MIT
 - Сохранён fallback по префиксам для старых проектов, декларации которых не сопоставились.
 - Добавлен тест `test/variable-metadata.test.js`.
 - Границы реализации: глобальные декларации извлекаются, но их runtime-доступ через MatIEC пока не подтверждён на реальном глобальном `VARIABLES.csv`.
+
+### 2026-12-07 — GVL compiler support
+
+- Добавлена поддержка отдельных GVL-файлов `.gvl` и `GVL_*.st`.
+- Bundler помещает глобальные объявления в `CONFIGURATION` перед `RESOURCE`; несколько GVL объединяются в один `VAR_GLOBAL` блок или дополняют существующий блок конфигурации.
+- Исправлена карта строк компилятора для внедрённых GVL-фрагментов: ошибки сопоставляются с исходным GVL-файлом и исходной строкой.
+- Добавлены метаданные `configurationName` для `VAR_GLOBAL`; `VAR_EXTERNAL` остаётся привязанным к владельцу POU.
+- Codegen формирует `meta.globalVariables`, добавляет scalar GVL-переменные в общий реестр и output snapshot через `__GET_GLOBAL_<NAME>()`; state restore проверяет forced-флаг глобальной переменной.
+- `VAR_EXTERNAL`-поля не дублируют соответствующие `VAR_GLOBAL` в runtime registry.
+- Добавлен `test/gvl.test.js`: инъекция/объединение GVL, external declarations, registry, accessor C-кода и line mapping.
+- Не выполнена интеграционная сборка на целевом MatIEC/TinyCC; запись global values из Plugin Host, автоматический `VAR_EXTERNAL`, GVL RETAIN restore и физический `%I/%Q` I/O image остаются следующими задачами.

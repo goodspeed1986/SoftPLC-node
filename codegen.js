@@ -73,6 +73,7 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
 
     const inputs = [];
     const outputs = [];
+    const globalVariables = [];
     const externStructs = new Map();
     let fieldCounter = 0;
 
@@ -81,6 +82,8 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
     );
 
     const declarations = Array.isArray(variableDeclarations) ? variableDeclarations : [];
+    const globalDeclarations = declarations.filter(d => d.declarationKind === 'VAR_GLOBAL');
+    const globalNames = new Set(globalDeclarations.map(d => String(d.name || '').toUpperCase()));
     const declarationsByName = new Map();
     for (const declaration of declarations) {
         const key = String(declaration.name || '').toUpperCase();
@@ -148,7 +151,6 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         if (relParts.length > 1 && INTERNAL_FB_FIELDS.has(leafName)) {
             continue;
         }
-
         const shortName = relParts.join('_');
         const cExpr = toCVariableExpr(fullPath);
         const isRetain =
@@ -171,6 +173,13 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         // Префиксы оставлены только как fallback для старых проектов/неразобранных POU.
         let varClass = 'VAR';
         let direction = 'internal';
+        // VAR_EXTERNAL — это ссылка на GVL, а не отдельное поле экземпляра POU.
+        // Само глобальное значение добавляется один раз из VAR_GLOBAL ниже.
+        if (declaration && (declaration.declarationKind === 'VAR_EXTERNAL' ||
+            declaration.declarationKind === 'VAR_GLOBAL')) {
+            continue;
+        }
+        if (!ownerType && globalNames.has(leafName) && parts.length < 4) continue;
         if (declaration) {
             direction = declaration.direction || 'internal';
             if (direction === 'input') varClass = 'IN';
@@ -190,6 +199,7 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
             fullPath,
             cField: `var_in_${idx}`,
             cExpr,
+            accessKind: 'pou',
             iecType,
             varClass,
             direction,
@@ -211,6 +221,44 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
             ...item,
             cField: `var_out_${idx}`
         });
+    }
+
+    // Глобальные переменные CONFIGURATION объявляются в MatIEC как отдельные
+    // глобальные IEC-объекты. Для доступа используем accessor API MatIEC,
+    // а не структуру PROGRAM/FB.
+    for (const declaration of globalDeclarations) {
+        const globalName = String(declaration.name || '').toUpperCase();
+        const iecType = String(declaration.iecType || '').toUpperCase();
+        const typeInfo = TYPE_MAP[iecType];
+        if (!globalName || !typeInfo) continue; // пока bridge поддерживает только scalar TYPE_MAP
+
+        const idx = fieldCounter++;
+        const location = declaration.location || null;
+        const direction = location && /^%I/i.test(location)
+            ? 'input'
+            : (location && /^%Q/i.test(location) ? 'output' : 'global');
+        const fullPath = `${declaration.configurationName || 'CONFIGURATION'}.${globalName}`;
+        const item = {
+            name: globalName,
+            rawName: globalName,
+            fullPath,
+            cField: `var_out_${idx}`,
+            cExpr: `__GET_GLOBAL_${globalName}()`,
+            accessKind: 'global',
+            globalName,
+            iecType,
+            varClass: 'GLOBAL',
+            direction,
+            declarationKind: 'VAR_GLOBAL',
+            scopeKind: 'global',
+            ownerType: declaration.configurationName || null,
+            isPhysicalIoCandidate: true,
+            location,
+            isRetain: !!declaration.isRetain || retainUpper.has(globalName),
+            ...typeInfo
+        };
+        globalVariables.push(item);
+        outputs.push(item);
     }
 
     // Первые 32 байта — системный заголовок + диагностика
@@ -241,10 +289,13 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         inputs,
         outputs,
         allVars: outputs,
+        globalVariables,
         variableRegistry: outputs.map(({ name, rawName, fullPath, iecType, varClass, direction,
-            declarationKind, scopeKind, ownerType, isPhysicalIoCandidate, isRetain, location }) => ({
+            declarationKind, scopeKind, ownerType, isPhysicalIoCandidate, isRetain, location,
+            accessKind, globalName }) => ({
             name, rawName, fullPath, iecType, varClass, direction, declarationKind,
-            scopeKind, ownerType, isPhysicalIoCandidate, isRetain, location
+            scopeKind, ownerType, isPhysicalIoCandidate, isRetain, location,
+            accessKind: accessKind || 'pou', globalName: globalName || null
         })),
         structFields,
         externStructs,
@@ -279,6 +330,12 @@ function generateCRuntime(meta, outputCPath, options = {}) {
 
     const writeOutputsCode = meta.outputs
         .map(f => {
+            if (f.accessKind === 'global') {
+                const valueExpr = `(*__GET_GLOBAL_${f.globalName}())`;
+                return f.isBool
+                    ? `        shm->${f.cField} = (${valueExpr} ? 1 : 0);`
+                    : `        shm->${f.cField} = (${f.cType})${valueExpr};`;
+            }
             const { instVar, fieldPath } = splitInstanceAndField(f.fullPath || f.cExpr);
             const target = instVar ? `${instVar}.${fieldPath}` : fieldPath;
             return f.isBool
@@ -299,11 +356,14 @@ function generateCRuntime(meta, outputCPath, options = {}) {
 
     const applyStateCode = meta.outputs
         .map(f => {
-            const { instVar, fieldPath } = splitInstanceAndField(f.fullPath || f.cExpr);
-            const prefix = instVar ? `${instVar}.` : '';
             const valExpr = f.isBool
                 ? `(state_${f.cField} ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))`
                 : `state_${f.cField}`;
+            if (f.accessKind === 'global') {
+                return `        if (!__IS_GLOBAL_${f.globalName}_FORCED()) *(__GET_GLOBAL_${f.globalName}()) = ${valExpr};`;
+            }
+            const { instVar, fieldPath } = splitInstanceAndField(f.fullPath || f.cExpr);
+            const prefix = instVar ? `${instVar}.` : '';
             return `        __SET_VAR(${prefix},${fieldPath},,${valExpr});`;
         })
         .join('\n');

@@ -101,6 +101,8 @@ function extractVariableDeclarations(stFilesContent) {
     const clean = stripStComments(stFilesContent);
     const declarations = [];
     const pouRanges = [];
+    const configurationMatch = clean.match(/\bCONFIGURATION\s+([A-Za-z_][A-Za-z0-9_]*)/i);
+    const configurationName = configurationMatch ? configurationMatch[1].toUpperCase() : null;
     const pouRegex = /\b(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*([A-Za-z_][A-Za-z0-9_]*))?([\s\S]*?)\bEND_\1\b/gi;
     let pouMatch;
 
@@ -139,6 +141,7 @@ function extractVariableDeclarations(stFilesContent) {
                         name: name.toUpperCase(),
                         pouName: owner ? owner.name.toUpperCase() : null,
                         pouKind: owner ? owner.kind : null,
+                        configurationName: owner && owner.kind === 'CONFIGURATION' ? owner.name.toUpperCase() : null,
                         declarationKind,
                         scopeKind: declarationKind === 'VAR_GLOBAL' ? 'global' : (declarationKind === 'VAR_EXTERNAL' ? 'external' : (owner ? 'pou' : 'unknown')),
                         direction,
@@ -166,11 +169,11 @@ function extractVariableDeclarations(stFilesContent) {
     for (const [start, end] of pouRanges) {
         outside = outside.slice(0, start) + ' '.repeat(end - start) + outside.slice(end);
     }
-    parseVarBlocks(outside, null);
+    parseVarBlocks(outside, configurationName ? { kind: 'CONFIGURATION', name: configurationName } : null);
 
     const unique = new Map();
     for (const item of declarations) {
-        const key = [item.pouName || '', item.name, item.declarationKind].join('|');
+        const key = [item.pouName || item.configurationName || '', item.name, item.declarationKind].join('|');
         if (!unique.has(key)) unique.set(key, item);
     }
     return Array.from(unique.values());
@@ -415,26 +418,103 @@ function wrapIntoPou(pouType, pouName, retType, spec) {
 }
 
 /**
- * Склеивает многофайловый МЭК-проект (ST + SFC + FBD + IL + LD) в правильном порядке зависимостей
- * с вставкой директив #line для точной диагностики ошибок компиляции.
+ * GVL-файл SoftPLC — редакторский контейнер для одного или нескольких блоков
+ * VAR_GLOBAL. Перед MatIEC блоки переносятся внутрь CONFIGURATION.
+ * Поддерживаемые имена: *.gvl и GVL_*.st.
+ */
+function extractGvlBlocks(content, relPath) {
+    const source = String(content || '');
+    const clean = stripStComments(source);
+    const matches = [...clean.matchAll(/\bVAR_GLOBAL\b[\s\S]*?\bEND_VAR\b/gi)];
+    if (matches.length !== 1) {
+        throw new Error(`GVL ${relPath}: ожидается ровно один блок VAR_GLOBAL ... END_VAR, найдено: ${matches.length}`);
+    }
+
+    const match = matches[0];
+    const start = match.index;
+    const end = start + match[0].length;
+    const residue = clean.slice(0, start) + ' '.repeat(match[0].length) + clean.slice(end);
+    if (residue.trim()) {
+        throw new Error(`GVL ${relPath}: допускаются только блок VAR_GLOBAL ... END_VAR и комментарии`);
+    }
+
+    const keywordLength = 'VAR_GLOBAL'.length;
+    const bodyStart = start + keywordLength;
+    const bodyEnd = end - 'END_VAR'.length;
+    const cleanBody = clean.slice(bodyStart, bodyEnd);
+    const qualifierMatch = cleanBody.match(/^\s*(CONSTANT|RETAIN|NON_RETAIN)\b/i);
+    const modifier = qualifierMatch ? qualifierMatch[1].toUpperCase() : '';
+    const bodyOffset = bodyStart + (qualifierMatch ? qualifierMatch[0].length : 0);
+    const body = source.slice(bodyOffset, bodyEnd);
+
+    return {
+        relPath,
+        modifier,
+        header: { content: modifier ? `VAR_GLOBAL ${modifier}` : 'VAR_GLOBAL', relPath, origStartLine: clean.slice(0, start).split(/\r?\n/).length },
+        body: { content: body, relPath, origStartLine: clean.slice(0, bodyOffset).split(/\r?\n/).length },
+        footer: { content: 'END_VAR', relPath, origStartLine: clean.slice(0, bodyEnd).split(/\r?\n/).length }
+    };
+}
+
+function findConfigurationInsertion(content, relPath) {
+    const clean = stripStComments(content);
+    const matches = [...clean.matchAll(/\bCONFIGURATION\s+[A-Za-z_][A-Za-z0-9_]*/gi)];
+    if (matches.length !== 1) {
+        throw new Error(`Для подключения GVL требуется ровно одна CONFIGURATION в проекте; файл ${relPath}, найдено: ${matches.length}`);
+    }
+
+    const globalMatches = [...clean.matchAll(/\bVAR_GLOBAL\b[\s\S]*?\bEND_VAR\b/gi)];
+    if (globalMatches.length > 1) {
+        throw new Error(`CONFIGURATION ${relPath}: MatIEC ожидает один блок VAR_GLOBAL; объедините объявления в один блок`);
+    }
+    if (globalMatches.length === 1) {
+        const globalMatch = globalMatches[0];
+        const body = globalMatch[0].slice('VAR_GLOBAL'.length, -'END_VAR'.length);
+        const qualifierMatch = body.match(/^\s*(CONSTANT|RETAIN|NON_RETAIN)\b/i);
+        const endOffset = globalMatch.index + globalMatch[0].length - 'END_VAR'.length;
+        return {
+            mode: 'inside-global',
+            offset: endOffset,
+            origStartLineAfter: content.slice(0, endOffset).split(/\r?\n/).length,
+            modifier: qualifierMatch ? qualifierMatch[1].toUpperCase() : ''
+        };
+    }
+
+    const match = matches[0];
+    const afterHeader = match.index + match[0].length;
+    const newline = content.indexOf('\n', afterHeader);
+    const offset = newline >= 0 ? newline + 1 : afterHeader;
+    const origStartLineAfter = content.slice(0, offset).split(/\r?\n/).length;
+    return { mode: 'after-configuration-header', offset, origStartLineAfter, modifier: '' };
+}
+
+/**
+ * Склеивает многофайловый МЭК-проект (ST + SFC + FBD + IL + LD + GVL)
+ * в правильном порядке зависимостей.
  */
 function bundleStProject(projectDir, outputBundlePath) {
     const stFiles = [];
+    const gvlFiles = [];
 
     function walk(dir) {
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
             const fullPath = path.join(dir, entry.name);
             if (entry.isDirectory()) {
                 walk(fullPath);
-            } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.st')) {
-                stFiles.push(fullPath);
+            } else if (entry.isFile()) {
+                const lower = entry.name.toLowerCase();
+                if (lower.endsWith('.gvl') || /^gvl[_-].*\.st$/i.test(entry.name)) {
+                    gvlFiles.push(fullPath);
+                } else if (lower.endsWith('.st')) {
+                    stFiles.push(fullPath);
+                }
             }
         }
     }
 
     walk(projectDir);
     if (stFiles.length === 0) {
-        throw new Error(`В директории ${projectDir} не найдено ни одного .st файла`);
+        throw new Error(`В директории ${projectDir} не найдено ни одного .st файла с CONFIGURATION/POU`);
     }
 
     const getPriority = (code) => {
@@ -463,18 +543,65 @@ function bundleStProject(projectDir, outputBundlePath) {
 
     parsedFiles.sort((a, b) => a.priority - b.priority || a.relPath.localeCompare(b.relPath));
 
-    let bundleLines = [];
+    const gvlSources = gvlFiles
+        .sort((a, b) => path.relative(projectDir, a).localeCompare(path.relative(projectDir, b)))
+        .map(filePath => {
+            const relPath = path.relative(projectDir, filePath).replace(/\\/g, '/');
+            return extractGvlBlocks(fs.readFileSync(filePath, 'utf-8'), relPath);
+        });
+
+    let configInjection = null;
+    let gvlSegments = [];
+    if (gvlSources.length) {
+        const configFiles = parsedFiles.filter(file => /\bCONFIGURATION\s+[A-Za-z_][A-Za-z0-9_]*/i.test(stripStComments(file.content)));
+        if (configFiles.length !== 1) {
+            throw new Error(`GVL: для компиляции требуется ровно один файл с CONFIGURATION, найдено: ${configFiles.length}`);
+        }
+        const modifiers = new Set(gvlSources.map(g => g.modifier));
+        if (modifiers.size > 1) {
+            throw new Error('GVL: все файлы GVL должны использовать одинаковый модификатор VAR_GLOBAL (либо без модификатора)');
+        }
+        configInjection = {
+            file: configFiles[0],
+            ...findConfigurationInsertion(configFiles[0].content, configFiles[0].relPath)
+        };
+        if (configInjection.mode === 'inside-global' && configInjection.modifier !== gvlSources[0].modifier) {
+            throw new Error('GVL: модификатор VAR_GLOBAL в CONFIGURATION должен совпадать с модификатором GVL');
+        }
+        if (configInjection.mode === 'inside-global') {
+            gvlSegments = gvlSources.map(g => g.body).filter(g => g.content.trim());
+        } else {
+            gvlSegments = [gvlSources[0].header, ...gvlSources.map(g => g.body).filter(g => g.content.trim()), gvlSources[gvlSources.length - 1].footer];
+        }
+    }
+
+    const segments = [];
+    for (const file of parsedFiles) {
+        if (configInjection && file === configInjection.file) {
+            const before = file.content.slice(0, configInjection.offset);
+            const after = file.content.slice(configInjection.offset);
+            if (before) segments.push({ content: before, relPath: file.relPath, origStartLine: 1 });
+            for (const segment of gvlSegments) segments.push(segment);
+            if (after) segments.push({ content: after, relPath: file.relPath, origStartLine: configInjection.origStartLineAfter });
+        } else {
+            segments.push({ content: file.content, relPath: file.relPath, origStartLine: 1 });
+        }
+    }
+
+    const bundleLines = [];
     const lineMap = [];
     let currentBundleLine = 1;
-
-    for (const file of parsedFiles) {
-        const lines = file.content.split(/\r?\n/);
+    for (const segment of segments) {
+        const normalized = String(segment.content || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+        const lines = normalized.split('\n');
+        if (normalized.endsWith('\n')) lines.pop();
+        if (!lines.length) continue;
         lineMap.push({
             startLine: currentBundleLine,
             endLine: currentBundleLine + lines.length - 1,
-            relPath: file.relPath
+            relPath: segment.relPath,
+            origStartLine: segment.origStartLine || 1
         });
-
         bundleLines.push(...lines);
         currentBundleLine += lines.length;
     }
@@ -488,7 +615,8 @@ function bundleStProject(projectDir, outputBundlePath) {
 
     return {
         bundlePath: outputBundlePath,
-        filesCount: parsedFiles.length,
+        filesCount: parsedFiles.length + gvlFiles.length,
+        gvlFilesCount: gvlFiles.length,
         lineMap,
         retainVarNames,
         variableDeclarations
@@ -500,7 +628,7 @@ function formatCompilerErrors(stderrText, lineMap) {
         const lineNum = parseInt(lineNumStr, 10);
         const entry = lineMap.find(m => lineNum >= m.startLine && lineNum <= m.endLine);
         if (entry) {
-            const origLine = lineNum - entry.startLine + 1;
+            const origLine = (entry.origStartLine || 1) + lineNum - entry.startLine;
             return `${entry.relPath}:${origLine}:`;
         }
         return match;
@@ -553,6 +681,7 @@ module.exports = {
     formatCompilerErrors,
     extractRetainVarNames,
     extractVariableDeclarations,
+    extractGvlBlocks,
     parseAndTranspileSource,
     transpileSfcToSt,
     transpileFbdOrLdToSt,
