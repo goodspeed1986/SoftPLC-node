@@ -26,6 +26,156 @@ function extractRetainVarNames(stFilesContent) {
     return retainNames;
 }
 
+
+/**
+ * Снимает комментарии ST, не затрагивая текстовые литералы.
+ * Нужен для извлечения деклараций до передачи исходника MatIEC.
+ */
+function stripStComments(code) {
+    const source = String(code || '');
+    const out = [];
+    let i = 0;
+    let blockDepth = 0;
+    let inString = false;
+
+    while (i < source.length) {
+        const ch = source[i];
+        const next = source[i + 1];
+
+        if (inString) {
+            // Маскируем строковые литералы: ключевые слова внутри них не должны
+            // восприниматься как POU/VAR-разделы. Удвоенная кавычка — escape в ST.
+            if (ch === "'" && next === "'") {
+                out.push(' ', ' ');
+                i += 2;
+                continue;
+            }
+            if (ch === "'") inString = false;
+            out.push(ch === '\n' || ch === '\r' ? ch : ' ');
+            i++;
+            continue;
+        }
+
+        if (blockDepth > 0) {
+            if (ch === '(' && next === '*') {
+                blockDepth++;
+                out.push(' ', ' ');
+                i += 2;
+            } else if (ch === '*' && next === ')') {
+                blockDepth--;
+                out.push(' ', ' ');
+                i += 2;
+            } else {
+                out.push(ch === '\n' || ch === '\r' ? ch : ' ');
+                i++;
+            }
+            continue;
+        }
+
+        if (ch === "'") {
+            inString = true;
+            out.push(' ');
+            i++;
+        } else if (ch === '(' && next === '*') {
+            blockDepth = 1;
+            out.push(' ', ' ');
+            i += 2;
+        } else if (ch === '/' && next === '/') {
+            while (i < source.length && source[i] !== '\n' && source[i] !== '\r') {
+                out.push(' ');
+                i++;
+            }
+        } else {
+            out.push(ch);
+            i++;
+        }
+    }
+    return out.join('');
+}
+
+/**
+ * Извлекает декларации IEC из ST-текста. Это метаданные исходника:
+ * MatIEC VARIABLES.csv не сохраняет VAR_INPUT/VAR_OUTPUT.
+ */
+function extractVariableDeclarations(stFilesContent) {
+    const clean = stripStComments(stFilesContent);
+    const declarations = [];
+    const pouRanges = [];
+    const pouRegex = /\b(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*([A-Za-z_][A-Za-z0-9_]*))?([\s\S]*?)\bEND_\1\b/gi;
+    let pouMatch;
+
+    function parseVarBlocks(source, owner) {
+        const blockRegex = /\b(VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_EXTERNAL|VAR_GLOBAL|VAR_TEMP|VAR)\b([\s\S]*?)\bEND_VAR\b/gi;
+        let block;
+        while ((block = blockRegex.exec(source)) !== null) {
+            const declarationKind = block[1].toUpperCase();
+            const body = block[2];
+            let isRetain = /\bRETAIN\b/i.test(body.slice(0, Math.min(body.length, 100)));
+            const isConstant = /\bCONSTANT\b/i.test(body.slice(0, Math.min(body.length, 100)));
+            const statements = body.split(';');
+            for (let statement of statements) {
+                statement = statement.trim();
+                if (!statement) continue;
+                statement = statement.replace(/^(?:(?:CONSTANT|RETAIN|NON_RETAIN|PERSISTENT)\s+)+/i, '');
+                const colon = statement.indexOf(':');
+                if (colon < 0) continue;
+                let namesPart = statement.slice(0, colon).trim();
+                const typePart = statement.slice(colon + 1).trim();
+                const atMatch = namesPart.match(/\bAT\s+(%[IQM][A-Za-z0-9_.]*)/i);
+                const location = atMatch ? atMatch[1].toUpperCase() : null;
+                namesPart = namesPart.replace(/\s+AT\s+%[IQM][A-Za-z0-9_.]*/i, '').trim();
+                const iecType = (typePart.split(/:=/)[0] || '').trim().replace(/\s+/g, ' ').toUpperCase();
+                for (const rawName of namesPart.split(',')) {
+                    const name = rawName.trim().replace(/^\s*&/, '');
+                    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
+                    let direction = 'internal';
+                    if (declarationKind === 'VAR_INPUT') direction = 'input';
+                    else if (declarationKind === 'VAR_OUTPUT') direction = 'output';
+                    else if (declarationKind === 'VAR_IN_OUT') direction = 'inout';
+                    else if (declarationKind === 'VAR_GLOBAL' || declarationKind === 'VAR_EXTERNAL') direction = 'global';
+                    else if (location && /^%I/i.test(location)) direction = 'input';
+                    else if (location && /^%Q/i.test(location)) direction = 'output';
+                    declarations.push({
+                        name: name.toUpperCase(),
+                        pouName: owner ? owner.name.toUpperCase() : null,
+                        pouKind: owner ? owner.kind : null,
+                        declarationKind,
+                        scopeKind: declarationKind === 'VAR_GLOBAL' ? 'global' : (declarationKind === 'VAR_EXTERNAL' ? 'external' : (owner ? 'pou' : 'unknown')),
+                        direction,
+                        iecType,
+                        isRetain: /\bRETAIN\b/i.test(statement) || isRetain,
+                        isConstant,
+                        location
+                    });
+                }
+            }
+        }
+    }
+
+    while ((pouMatch = pouRegex.exec(clean)) !== null) {
+        const owner = { kind: pouMatch[1].toUpperCase(), name: pouMatch[2] };
+        const bodyStart = pouMatch.index + pouMatch[0].indexOf(pouMatch[4]);
+        const bodyEnd = pouMatch.index + pouMatch[0].length;
+        pouRanges.push([pouMatch.index, bodyEnd]);
+        parseVarBlocks(pouMatch[4], owner);
+    }
+
+    // Глобальные объявления могут находиться вне POU (например, GVL-файл).
+    // Исключаем уже обработанные POU-диапазоны, чтобы не задвоить вложенные блоки.
+    let outside = clean;
+    for (const [start, end] of pouRanges) {
+        outside = outside.slice(0, start) + ' '.repeat(end - start) + outside.slice(end);
+    }
+    parseVarBlocks(outside, null);
+
+    const unique = new Map();
+    for (const item of declarations) {
+        const key = [item.pouName || '', item.name, item.declarationKind].join('|');
+        if (!unique.has(key)) unique.set(key, item);
+    }
+    return Array.from(unique.values());
+}
+
 function escapeStComment(txt) {
     return String(txt || '').replace(/\(\*/g, '( *').replace(/\*\)/g, '* )');
 }
@@ -331,6 +481,7 @@ function bundleStProject(projectDir, outputBundlePath) {
 
     const fullBundleText = bundleLines.join('\n');
     const retainVarNames = extractRetainVarNames(fullBundleText);
+    const variableDeclarations = extractVariableDeclarations(fullBundleText);
 
     fs.mkdirSync(path.dirname(outputBundlePath), { recursive: true });
     fs.writeFileSync(outputBundlePath, fullBundleText, 'utf-8');
@@ -339,7 +490,8 @@ function bundleStProject(projectDir, outputBundlePath) {
         bundlePath: outputBundlePath,
         filesCount: parsedFiles.length,
         lineMap,
-        retainVarNames
+        retainVarNames,
+        variableDeclarations
     };
 }
 
@@ -400,6 +552,7 @@ module.exports = {
     bundleStProject,
     formatCompilerErrors,
     extractRetainVarNames,
+    extractVariableDeclarations,
     parseAndTranspileSource,
     transpileSfcToSt,
     transpileFbdOrLdToSt,

@@ -165,7 +165,7 @@ class SoftPlcEngine {
         }
 
         const csvPath = path.join(this.workDir, 'VARIABLES.csv');
-        const meta = parseVariablesCsv(csvPath, bundleInfo.retainVarNames);
+        const meta = parseVariablesCsv(csvPath, bundleInfo.retainVarNames, bundleInfo.variableDeclarations);
         generateCRuntime(meta, cRuntimePath);
 
         fs.writeFileSync(
@@ -328,6 +328,11 @@ class SoftPlcEngine {
             bridge: this.bridge,
             libPath: this.libPath
         };
+        // Listener читает через старый Bridge. Инвалидируем его до pause/stop/unload,
+        // чтобы следующий проход цикла не обратился к уже выгруженной native library.
+        // JS callback и чтения Bridge синхронны в одном event loop, поэтому после
+        // увеличения token новый проход старого listener не начнётся.
+        this._listenerToken++;
         let oldStopped = false;
         let snapshot = null;
         let savedTick = 0;
@@ -391,6 +396,10 @@ class SoftPlcEngine {
                 }
                 this.isRunning = oldStillRunning;
                 this.isPaused = false;
+                if (oldStillRunning && old.bridge) {
+                    const listenerToken = ++this._listenerToken;
+                    this._startListenerLoop(listenerToken, old.bridge);
+                }
                 try { newLib.unload(); } catch (_) {}
                 throw updateError;
             }

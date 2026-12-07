@@ -67,7 +67,7 @@ function coerceValue(field, rawValue) {
     return Number.isFinite(num) ? Math.trunc(num) : 0;
 }
 
-function parseVariablesCsv(csvPath, retainVarNames = new Set()) {
+function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarations = []) {
     const content = fs.readFileSync(csvPath, 'utf-8');
     const lines = content.split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith('//'));
 
@@ -79,6 +79,30 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set()) {
     const retainUpper = new Set(
         Array.from(retainVarNames || []).map(n => String(n).trim().toUpperCase())
     );
+
+    const declarations = Array.isArray(variableDeclarations) ? variableDeclarations : [];
+    const declarationsByName = new Map();
+    for (const declaration of declarations) {
+        const key = String(declaration.name || '').toUpperCase();
+        if (!key) continue;
+        if (!declarationsByName.has(key)) declarationsByName.set(key, []);
+        declarationsByName.get(key).push(declaration);
+    }
+    const pouTypeByInstance = new Map();
+
+    // Предварительный проход: VARIABLES.csv обычно выводит FB раньше VAR,
+    // но связывание не должно зависеть от порядка строк в CSV.
+    for (const rawLine of lines) {
+        const cols = rawLine.split(';').map(c => c.trim());
+        if (cols.length < 5 || (cols[1] || '').toUpperCase() !== 'FB') continue;
+        const instPath = (cols[2] || cols[3] || '').toUpperCase();
+        const pouType = ((cols[5] || cols[4]) || '').trim().toUpperCase();
+        const parts = instPath.split('.');
+        if (parts.length === 3 && pouType) {
+            externStructs.set(`${parts[1]}__${parts[2]}`, pouType);
+            pouTypeByInstance.set(`${parts[1]}__${parts[2]}`, pouType);
+        }
+    }
 
     for (const rawLine of lines) {
         const trimmed = rawLine.trim();
@@ -108,6 +132,7 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set()) {
 
         if (kind === 'FB' && parts.length === 3 && iecType) {
             externStructs.set(`${parts[1]}__${parts[2]}`, iecType);
+            pouTypeByInstance.set(`${parts[1]}__${parts[2]}`, iecType.toUpperCase());
             continue;
         }
 
@@ -131,9 +156,32 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set()) {
             retainUpper.has(shortName) ||
             retainUpper.has(fullPath);
 
+        const ownerType = parts.length >= 4
+            ? pouTypeByInstance.get(`${parts[1]}__${parts[2]}`)
+            : null;
+        const namedDeclarations = declarationsByName.get(leafName) || [];
+        let declaration = null;
+        if (ownerType) {
+            declaration = namedDeclarations.find(d => d.pouName === ownerType) || null;
+        } else if (namedDeclarations.length === 1) {
+            declaration = namedDeclarations[0];
+        }
+
+        // Семантика IEC-декларации приоритетнее соглашения IN_/OUT_.
+        // Префиксы оставлены только как fallback для старых проектов/неразобранных POU.
         let varClass = 'VAR';
-        if (/^IN_/i.test(leafName)) varClass = 'IN';
-        else if (/^OUT_/i.test(leafName)) varClass = 'OUT';
+        let direction = 'internal';
+        if (declaration) {
+            direction = declaration.direction || 'internal';
+            if (direction === 'input') varClass = 'IN';
+            else if (direction === 'output') varClass = 'OUT';
+            else if (direction === 'inout') varClass = 'IN_OUT';
+            else if (direction === 'global') varClass = 'GLOBAL';
+        } else if (/^IN_/i.test(leafName)) {
+            varClass = 'IN'; direction = 'input';
+        } else if (/^OUT_/i.test(leafName)) {
+            varClass = 'OUT'; direction = 'output';
+        }
 
         const idx = fieldCounter++;
         const item = {
@@ -144,11 +192,18 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set()) {
             cExpr,
             iecType,
             varClass,
-            isRetain,
+            direction,
+            declarationKind: declaration ? declaration.declarationKind : null,
+            scopeKind: declaration ? declaration.scopeKind : (parts.length >= 4 ? 'pou' : 'unknown'),
+            ownerType: ownerType || (declaration ? declaration.pouName : null),
+            isPhysicalIoCandidate: !!(declaration && declaration.pouKind === 'PROGRAM' &&
+                ['VAR_INPUT', 'VAR_OUTPUT', 'VAR_IN_OUT'].includes(declaration.declarationKind)),
+            location: declaration ? declaration.location : null,
+            isRetain: isRetain || !!(declaration && declaration.isRetain),
             ...typeInfo
         };
 
-        if (isRetain || varClass === 'IN') {
+        if (item.isRetain || varClass === 'IN' || varClass === 'IN_OUT') {
             inputs.push(item);
         }
 
@@ -186,6 +241,11 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set()) {
         inputs,
         outputs,
         allVars: outputs,
+        variableRegistry: outputs.map(({ name, rawName, fullPath, iecType, varClass, direction,
+            declarationKind, scopeKind, ownerType, isPhysicalIoCandidate, isRetain, location }) => ({
+            name, rawName, fullPath, iecType, varClass, direction, declarationKind,
+            scopeKind, ownerType, isPhysicalIoCandidate, isRetain, location
+        })),
         structFields,
         externStructs,
         totalSize,

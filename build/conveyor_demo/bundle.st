@@ -1,13 +1,13 @@
 PROGRAM PRG_Conveyor
     VAR_INPUT
-        IN_StartBtn : BOOL;
-        IN_StopBtn  : BOOL;
-        IN_Fault    : BOOL;
-        IN_ModbusHolding0 : INT := 0;
+        StartBtn : BOOL;
+        StopBtn  : BOOL;
+        Fault    : BOOL;
+        ModbusHolding0 : INT := 0;
     END_VAR
     VAR_OUTPUT
-        OUT_Motor   : BOOL;
-        OUT_Alarm   : BOOL;
+        Motor   : BOOL;
+        Alarm   : BOOL;
     END_VAR
     VAR
         Running     : BOOL := FALSE;
@@ -21,13 +21,13 @@ Timer1 : TON;
 CNT:=CNT+1;
 CNT1:=CNT1+1.0;
 TEST1:= TEST1 + 0.2;
-    IF IN_Fault OR IN_StopBtn THEN
+    IF Fault OR StopBtn THEN
         Running := FALSE;
-    ELSIF IN_StartBtn THEN
+    ELSIF StartBtn THEN
         Running := TRUE;
     END_IF;
-    OUT_Motor := Running AND NOT IN_Fault;
-    OUT_Alarm := IN_Fault;
+    Motor := Running AND NOT Fault;
+    Alarm := Fault;
 END_PROGRAM
 
 CONFIGURATION STD_CONF

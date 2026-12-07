@@ -1,29 +1,64 @@
-# SoftPLC Plugin Host / Modbus integration patch
+# SoftPLC patch — 2026-12-07
 
-Patch overlay for the supplied SoftPLC Runtime v1.7 source snapshot.
+## Файлы для замены
 
-## Replace
-- `server.js` — wires PluginHost and IoManager into server lifecycle and WebSocket telemetry.
-- `README.md` — adds verified architecture, setup, mapping, limits, and file catalog.
-- `package.json` — adds `npm run test:plugins` only; no root runtime dependencies added.
+Скопировать в проект с заменой одноимённых файлов:
 
-## Add
-- `plugin-host.js`
-- `io-manager.js`
-- `plugins/ih-plugin-api/index.js`
-- `plugins/modbus/config.json`
-- `plugins/modbus/plugin.json`
-- `plugins/modbus/README.softplc.md`
-- `plugins/modbus/driver/` — original driver source/configuration from ih-v5-modbus-plugin-5.6.10.zip (without node_modules)
-- `test/plugin-integration.test.js`
-- `test/fixtures/fake-plugin.js`
+- `bundler.js`
+- `codegen.js`
+- `index.js`
+- `README.md`
 
-## Apply
-1. Back up the current project.
-2. Extract this archive into the SoftPLC project root and allow the listed files to be replaced.
-3. Install driver-specific dependencies:
-   `cd plugins/modbus/driver && npm install --omit=dev`
-4. Configure `plugins/modbus/config.json`. Keep `enabled: false` until host, port, channels and mappings have been checked.
-5. Run `npm run test:plugins` from project root, then start SoftPLC.
+Добавить тест:
 
-The archive is an overlay patch, not a complete SoftPLC distribution. It intentionally does not replace `index.js`, `codegen.js`, `bundler.js`, `modbus.js`, toolchain binaries, project files, or native runtime sources.
+- `test/variable-metadata.test.js`
+
+## Что изменено
+
+### `bundler.js`
+- Добавлен `extractVariableDeclarations()`.
+- Извлекаются `VAR_INPUT`, `VAR_OUTPUT`, `VAR_IN_OUT`, `VAR_EXTERNAL`, `VAR_GLOBAL`, `VAR_TEMP`, `VAR`.
+- Сохраняются имя POU, вид POU, IEC-тип, секция, область видимости, направление, RETAIN, CONSTANT и адрес `AT %I/%Q`.
+- Комментарии ST (включая вложенные block comments) и строковые литералы маскируются перед анализом, чтобы ключевые слова в них не создавали ложные декларации.
+- `bundleStProject()` возвращает `variableDeclarations`.
+
+### `codegen.js`
+- `parseVariablesCsv()` принимает третий аргумент `variableDeclarations`.
+- Декларации сопоставляются с переменными MatIEC через имя и тип POU-владельца из FB-записей `VARIABLES.csv`.
+- IEC-секция имеет приоритет над соглашениями `IN_` / `OUT_`.
+- `VAR` становится `internal`, даже если имя начинается с `IN_`/`OUT_`.
+- Соглашения по префиксам оставлены fallback для старых проектов и несопоставленных деклараций.
+- Добавлен `meta.variableRegistry`.
+- `VAR_IN_OUT` добавляется в набор входных значений и остаётся доступен в общем registry/output snapshot.
+- ABI signature не включает декларационные метаданные: смена секции без изменения memory layout не должна искусственно менять ABI signature.
+
+### `index.js`
+- `compileProject()` передаёт `bundleInfo.variableDeclarations` в `parseVariablesCsv()`.
+- `onlineUpdate()` инвалидирует listener старой библиотеки до pause/stop/unload.
+- Если Online Change прерывается до остановки старого native thread и тот продолжает работать, listener старой версии запускается повторно.
+
+### `README.md`
+- Уточнено, что Online Change — restart native runtime с ограниченной миграцией, а не zero-downtime hot-swap.
+- Добавлено описание IEC variable registry и ограничений `VAR_GLOBAL`.
+- Добавлена запись в историю изменений.
+
+## Проверки
+
+Успешно выполнено:
+
+```bash
+node --check bundler.js
+node --check codegen.js
+node --check index.js
+node test/variable-metadata.test.js
+```
+
+Дополнительно выполнена проверка на приложенном `VARIABLES(1).csv` с декларациями `PRG_Conveyor`: `VAR_INPUT` и `VAR_OUTPUT` сопоставились правильно; внутренние `VAR` получили направление `internal`; входные переменные попали в `meta.inputs`.
+
+## Не проверено / ограничения
+
+- Полная сборка MatIEC + TinyCC не запускалась: в текущем наборе файлов нет полного проекта и бинарников toolchain.
+- Физический обмен с Modbus/Plugin Host не запускался в рамках этой проверки.
+- `VAR_GLOBAL` извлекается в metadata, но фактическое присутствие таких переменных в MatIEC `VARIABLES.csv` и способ обращения к соответствующим C-символам не подтверждены на реальном проекте с GVL. Не считать runtime-доступ к глобальным переменным реализованным до такого теста.
+- `isPhysicalIoCandidate` — только признак интерфейсной переменной PROGRAM; он не создаёт автоматическую привязку к физическому устройству.
+- Listener race fix проверен статически и через `node --check`, но не стресс-тестом на реальном native runtime.
