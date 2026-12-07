@@ -190,6 +190,9 @@ node test/gvl.test.js
 
 ## Web-IDE
 
+- Раздельное дерево Global Variable Lists (GVL) и POU/конфигураций.
+- Создание GVL из IDE (`.gvl`); редактирование и сохранение в общем IEC-редакторе.
+- GVL-файлы `.gvl` и `GVL_*.st` включаются в список исходников, компиляцию и ZIP import/export.
 - Дерево POU (PROGRAM / FB / FUNCTION / CONFIG)
 - Создание POU, привязка к TASK (только PROGRAM)
 - Live-таблица переменных + FORCE
@@ -204,7 +207,8 @@ node test/gvl.test.js
 | GET | `/api/projects` | Список проектов |
 | POST | `/api/projects/create` | Создать проект |
 | POST | `/api/projects/select` | Переключить проект |
-| GET/POST/DELETE | `/api/files` | Файлы исходников |
+| GET/POST/DELETE | `/api/files` | Файлы `.st` и `.gvl` |
+| POST | `/api/gvl/create` | Создать GVL-файл-шаблон |
 | POST | `/api/compile` | **Compile & Online Change** |
 | POST | `/api/force` | Force/Unforce переменной |
 | POST | `/api/plant` | Управление симулятором |
@@ -270,3 +274,13 @@ MIT
 - `VAR_EXTERNAL`-поля не дублируют соответствующие `VAR_GLOBAL` в runtime registry.
 - Добавлен `test/gvl.test.js`: инъекция/объединение GVL, external declarations, registry, accessor C-кода и line mapping.
 - Не выполнена интеграционная сборка на целевом MatIEC/TinyCC; запись global values из Plugin Host, автоматический `VAR_EXTERNAL`, GVL RETAIN restore и физический `%I/%Q` I/O image остаются следующими задачами.
+
+
+### 2026-12-07 — Web-IDE GVL editor
+
+- Добавлено отдельное дерево `Global Variable Lists` с распознаванием `.gvl` и `GVL_*.st`; GVL не смешиваются с POU в навигаторе.
+- Добавлено создание GVL из Web-IDE через `POST /api/gvl/create`; шаблон содержит один `VAR_GLOBAL ... END_VAR`.
+- Общий IEC-редактор открывает и сохраняет GVL так же, как ST-файлы; перед созданием нового GVL IDE сохраняет текущий открытый файл.
+- `GET/POST/DELETE /api/files` расширены на `.gvl`; ZIP import принимает `.st` и `.gvl`, export уже упаковывает всю папку `src`.
+- В UI по умолчанию выбирается `config.st`/POU, а не GVL.
+- Граница: это текстовый GVL-редактор, не визуальный редактор таблицы переменных; автоматическое добавление `VAR_EXTERNAL` в POU не выполняется. `GVL_*.st` остаётся зарезервированным соглашением имени.

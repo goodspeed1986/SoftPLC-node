@@ -17,6 +17,9 @@ TEST1: REAL;
 Timer1 : TON;
 
     END_VAR
+VAR_EXTERNAL
+   gStart1 : BOOL;
+END_VAR
 
 CNT:=CNT+1;
 CNT1:=CNT1+1.0;
@@ -30,6 +33,10 @@ TEST1:= TEST1 + 0.2;
     Alarm := Fault;
 END_PROGRAM
 CONFIGURATION STD_CONF
+VAR_GLOBAL
+
+    gStart1 : BOOL := FALSE;
+END_VAR
     RESOURCE STD_RESSOURCE ON PLC
         TASK MainTask(INTERVAL := T#10ms, PRIORITY := 1);
         PROGRAM MainInst WITH MainTask : PRG_Conveyor;

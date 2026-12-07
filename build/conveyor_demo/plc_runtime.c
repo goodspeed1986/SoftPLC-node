@@ -89,6 +89,7 @@ typedef struct {
     float var_out_9; // TEST1 (REAL) @ 56
     uint8_t var_out_10; // TIMER1_IN (BOOL) @ 60
     uint8_t var_out_11; // TIMER1_Q (BOOL) @ 61
+    uint8_t var_out_12; // GSTART1 (BOOL) @ 62
 } SharedMemoryLayout;
 #pragma pack(pop)
 
@@ -178,6 +179,7 @@ static void write_outputs_to_shm(void) {
         shm->var_out_9 = (float)__GET_VAR(STD_RESSOURCE__MAININST.TEST1,);
         shm->var_out_10 = (__GET_VAR(STD_RESSOURCE__MAININST.TIMER1.IN,) ? 1 : 0);
         shm->var_out_11 = (__GET_VAR(STD_RESSOURCE__MAININST.TIMER1.Q,) ? 1 : 0);
+        shm->var_out_12 = ((*__GET_GLOBAL_GSTART1()) ? 1 : 0);
     SHM_UNLOCK();
 }
 
@@ -195,6 +197,7 @@ static void apply_state_from_shm(void) {
     float state_var_out_9 = (float)0;
     uint8_t state_var_out_10 = (uint8_t)0;
     uint8_t state_var_out_11 = (uint8_t)0;
+    uint8_t state_var_out_12 = (uint8_t)0;
     bool restore = false;
     SHM_LOCK();
     restore = (shm->cmd_flags & 2U) != 0;
@@ -211,6 +214,7 @@ static void apply_state_from_shm(void) {
         state_var_out_9 = shm->var_out_9;
         state_var_out_10 = shm->var_out_10;
         state_var_out_11 = shm->var_out_11;
+        state_var_out_12 = shm->var_out_12;
         shm->cmd_flags &= ~2U;
     }
     SHM_UNLOCK();
@@ -228,6 +232,7 @@ static void apply_state_from_shm(void) {
         __SET_VAR(STD_RESSOURCE__MAININST.,TEST1,,state_var_out_9);
         __SET_VAR(STD_RESSOURCE__MAININST.,TIMER1.IN,,(state_var_out_10 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
         __SET_VAR(STD_RESSOURCE__MAININST.,TIMER1.Q,,(state_var_out_11 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
+        if (!__IS_GLOBAL_GSTART1_FORCED()) *(__GET_GLOBAL_GSTART1()) = (state_var_out_12 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE));
     }
 }
 

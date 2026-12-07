@@ -34,6 +34,7 @@
     .t-fb { background: rgba(56,189,248,0.2); color: var(--accent); }
     .t-fun { background: rgba(167,139,250,0.2); color: var(--purple); }
     .t-cfg { background: rgba(245,158,11,0.2); color: var(--amber); }
+    .t-gvl { background: rgba(244,114,182,0.18); color: var(--pink); }
 
     .create-pou-box { padding: 8px; background: #121b2b; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
     .create-pou-row { display: flex; gap: 4px; }
@@ -138,9 +139,22 @@
         <div class="hint">Правило CODESYS 2.3: задачи (TASK) запускают только <b>PROGRAM</b>; FB и FUN вызываются из кода.</div>
       </div>
 
+      <div class="create-pou-box">
+        <div class="tree-title">Global Variable List (GVL)</div>
+        <div class="create-pou-row">
+          <input id="new-gvl-name" class="mini" placeholder="Имя (напр. GVL_Process)" style="flex:1" />
+          <button class="info" onclick="createGvl()">+ GVL</button>
+        </div>
+        <div class="hint">Глобальные объявления VAR_GLOBAL. Доступ из POU через VAR_EXTERNAL.</div>
+      </div>
+
       <div class="scroll">
         <div class="tree-section">
-          <div class="tree-title">Файлы проекта (src/*.st)</div>
+          <div class="tree-title">Global Variable Lists</div>
+          <div id="gvl-tree"></div>
+        </div>
+        <div class="tree-section">
+          <div class="tree-title">Файлы POU и конфигурации (src/*.st)</div>
           <div id="pou-tree"></div>
         </div>
 
@@ -159,7 +173,7 @@
     <!-- 2. РЕДАКТОР ST И КОМПИЛЯЦИЯ -->
     <section class="pane">
       <div class="pane-head">
-        <span>Редактор: <code id="current-file-label" style="color:var(--accent)">-</code></span>
+        <span>IEC/ST/GVL редактор: <code id="current-file-label" style="color:var(--accent)">-</code></span>
         <div style="display:flex; gap:6px;">
           <button class="danger" onclick="deleteCurrentFile()">Удалить файл</button>
           <button class="primary" onclick="compileAndReload()">▶ Compile & Online Change</button>
@@ -318,7 +332,7 @@
       if (!data.ok) return alert(data.error);
       currentFile = null;
       await loadProjects();
-      logMsg(`Импортирован проект "${data.importedProject}" (${data.filesCount} .st файлов)`, '#22c55e');
+      logMsg(`Импортирован проект "${data.importedProject}" (${data.filesCount} IEC source files)`, '#22c55e');
     }
 
     async function loadFiles() {
@@ -328,17 +342,26 @@
       structure = data.structure || { programs: [], functionBlocks: [], functions: [], tasks: [] };
 
       if ((!currentFile || !files.some(f => f.name === currentFile)) && files.length) {
-        const mainPrg = files.find(f => f.name.includes('prg') || f.name.includes('main'));
-        currentFile = mainPrg ? mainPrg.name : files[0].name;
+        const stFiles = files.filter(f => f.name.toLowerCase().endsWith('.st'));
+        const mainPrg = stFiles.find(f => f.name.includes('prg') || f.name.includes('main'));
+        currentFile = stFiles.find(f => f.name.toLowerCase() === 'config.st')?.name
+          || mainPrg?.name
+          || stFiles[0]?.name
+          || files[0].name;
       }
       renderTree();
       renderTaskControls();
       renderEditor();
     }
 
+    function isGvlFile(fileName) {
+      return /\.gvl$/i.test(fileName) || /^GVL_.+\.st$/i.test(fileName);
+    }
+
     function detectFileBadge(content, fileName) {
       const up = content.toUpperCase();
-      if (fileName === 'config.st' || /\bCONFIGURATION\b/.test(up)) return ['CFG', 't-cfg'];
+      if (isGvlFile(fileName)) return ['GVL', 't-gvl'];
+      if (fileName.toLowerCase() === 'config.st' || /\bCONFIGURATION\b/.test(up)) return ['CFG', 't-cfg'];
       if (/\bPROGRAM\b/.test(up)) return ['PRG', 't-prg'];
       if (/\bFUNCTION_BLOCK\b/.test(up)) return ['FB', 't-fb'];
       if (/\bFUNCTION\b/.test(up)) return ['FUN', 't-fun'];
@@ -346,8 +369,7 @@
     }
 
     function renderTree() {
-      const el = document.getElementById('pou-tree');
-      el.innerHTML = files.map(f => {
+      const renderItems = (items) => items.map(f => {
         const [badgeTxt, badgeCls] = detectFileBadge(f.content, f.name);
         const activeCls = f.name === currentFile ? 'active' : '';
         return `<div class="tree-item ${activeCls}" onclick="selectFile('${f.name}')">
@@ -355,6 +377,15 @@
           <span class="tag-pou ${badgeCls}">${badgeTxt}</span>
         </div>`;
       }).join('');
+
+      const gvls = files.filter(f => isGvlFile(f.name));
+      const pouFiles = files.filter(f => !isGvlFile(f.name));
+      document.getElementById('gvl-tree').innerHTML = gvls.length
+        ? renderItems(gvls)
+        : '<div class="hint">GVL-файлы пока не созданы</div>';
+      document.getElementById('pou-tree').innerHTML = pouFiles.length
+        ? renderItems(pouFiles)
+        : '<div class="hint">POU-файлы отсутствуют</div>';
     }
 
     function renderTaskControls() {
@@ -389,6 +420,39 @@
       currentFile = name;
       renderTree();
       renderEditor();
+    }
+
+    async function createGvl() {
+      const name = document.getElementById('new-gvl-name').value.trim();
+      if (!name) return alert('Введите имя GVL');
+
+      saveCurrentToMemory();
+      const active = files.find(f => f.name === currentFile);
+      if (active) {
+        const saveRes = await fetch('/api/files', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(active)
+        });
+        const saveData = await saveRes.json();
+        if (!saveData.ok) return alert(saveData.error || 'Не удалось сохранить текущий файл');
+      }
+
+      const res = await fetch('/api/gvl/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name })
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        logMsg(`Ошибка создания GVL: ${data.error}`, '#ef4444');
+        return alert(data.error);
+      }
+
+      document.getElementById('new-gvl-name').value = '';
+      currentFile = data.fileName;
+      await loadFiles();
+      logMsg(`Создан Global Variable List: ${data.fileName}`, '#22c55e');
     }
 
     async function createPou() {

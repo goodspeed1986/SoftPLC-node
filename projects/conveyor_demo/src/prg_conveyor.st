@@ -17,6 +17,9 @@ TEST1: REAL;
 Timer1 : TON;
 
     END_VAR
+VAR_EXTERNAL
+   gStart1 : BOOL;
+END_VAR
 
 CNT:=CNT+1;
 CNT1:=CNT1+1.0;

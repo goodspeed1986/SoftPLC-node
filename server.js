@@ -394,9 +394,10 @@ END_CONFIGURATION
                 const entryName = entry.entryName.replace(/\\/g, '/');
                 if (entryName.includes('..')) continue;
                 const baseName = path.basename(entryName);
-                if (baseName.toLowerCase().endsWith('.st')) {
+                if (/\.(st|gvl)$/i.test(baseName)) {
                     const relInsideSrc = entryName.startsWith('src/') ? entryName.slice(4) : baseName;
-                    const destPath = path.join(srcDir, relInsideSrc);
+                    const destPath = path.resolve(srcDir, relInsideSrc);
+                    if (!destPath.startsWith(path.resolve(srcDir) + path.sep)) continue;
                     fs.mkdirSync(path.dirname(destPath), { recursive: true });
                     fs.writeFileSync(destPath, entry.getData());
                     stCount++;
@@ -406,10 +407,33 @@ END_CONFIGURATION
             }
             if (stCount === 0) {
                 fs.rmSync(projRoot, { recursive: true, force: true });
-                return sendJson(res, 400, { ok: false, error: 'В ZIP-архиве не найдено ни одного .st файла' });
+                return sendJson(res, 400, { ok: false, error: 'В ZIP-архиве не найдено ни одного .st или .gvl файла' });
             }
             const sw = switchProject(finalName, true);
             return sendJson(res, 200, { ok: true, importedProject: finalName, filesCount: stCount, activeProject, projects: listProjects(), ...sw });
+        }
+
+        if (req.method === 'POST' && url.pathname === '/api/gvl/create') {
+            const { name } = await readJson(req);
+            const rawName = String(name || '').trim().replace(/\.(st|gvl)$/i, '');
+            if (!rawName) return sendJson(res, 400, { ok: false, error: 'Укажите имя GVL' });
+
+            const gvlName = sanitizePouName(rawName, 'GVL');
+            const fileName = `${gvlName}.gvl`;
+            const srcDir = getProjectSrcDir(activeProject);
+            const filePath = path.join(srcDir, fileName);
+            const duplicate = fs.readdirSync(srcDir).some(f => f.toLowerCase() === fileName.toLowerCase());
+            if (duplicate) {
+                return sendJson(res, 409, { ok: false, error: `GVL "${gvlName}" (${fileName}) уже существует` });
+            }
+
+            const content = `VAR_GLOBAL
+    // Объявите глобальные переменные проекта
+    // Например: gStart : BOOL := FALSE;
+END_VAR
+`;
+            fs.writeFileSync(filePath, content, 'utf8');
+            return sendJson(res, 200, { ok: true, fileName, gvlName });
         }
 
         if (req.method === 'POST' && url.pathname === '/api/pou/create') {
@@ -496,7 +520,7 @@ END_${upperType}
         if (req.method === 'GET' && url.pathname === '/api/files') {
             const srcDir = getProjectSrcDir(activeProject);
             const files = fs.readdirSync(srcDir)
-                .filter(f => f.toLowerCase().endsWith('.st'))
+                .filter(f => /\.(st|gvl)$/i.test(f))
                 .sort()
                 .map(name => ({
                     name,
@@ -507,9 +531,12 @@ END_${upperType}
 
         if (req.method === 'POST' && url.pathname === '/api/files') {
             const { name, content } = await readJson(req);
-            const safeName = path.basename(name || '');
-            if (!safeName.toLowerCase().endsWith('.st')) {
-                return sendJson(res, 400, { ok: false, error: 'Файл должен иметь расширение .st' });
+            const safeName = path.basename(String(name || ''));
+            if (!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.(st|gvl)$/i.test(safeName)) {
+                return sendJson(res, 400, { ok: false, error: 'Файл должен иметь расширение .st или .gvl' });
+            }
+            if (typeof content !== 'string') {
+                return sendJson(res, 400, { ok: false, error: 'Содержимое файла должно быть текстом' });
             }
             const srcDir = getProjectSrcDir(activeProject);
             fs.writeFileSync(path.join(srcDir, safeName), content, 'utf8');

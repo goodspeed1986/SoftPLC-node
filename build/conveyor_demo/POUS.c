@@ -10,6 +10,7 @@ void PRG_CONVEYOR_init__(PRG_CONVEYOR *data__, BOOL retain) {
   __INIT_VAR(data__->CNT1,0,retain)
   __INIT_VAR(data__->TEST1,0,retain)
   TON_init__(&data__->TIMER1,retain);
+  __INIT_EXTERNAL(BOOL,GSTART1,data__->GSTART1,retain)
 }
 
 // Code part

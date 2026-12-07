@@ -10,13 +10,14 @@
 #include "POUS.h"
 
 // CONFIGURATION STD_CONF
+__DECLARE_GLOBAL(BOOL,STD_CONF,GSTART1)
 
 void STD_RESSOURCE_init__(void);
 
 void config_init__(void) {
   BOOL retain;
   retain = 0;
-  
+  __INIT_GLOBAL(BOOL,GSTART1,__INITIAL_VALUE(__BOOL_LITERAL(FALSE)),retain)
   STD_RESSOURCE_init__();
 }
 
