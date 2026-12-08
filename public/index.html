@@ -4,87 +4,15 @@
   <meta charset="UTF-8" />
   <title>SoftPLC v1.7 — IEC 61131-3 Multi-Language (ST, SFC, FBD, IL, LD) & Live C-Debugger</title>
   <style>
-    :root {
-      --bg: #0f172a; --panel: #1e293b; --border: #334155;
-      --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8;
-      --green: #22c55e; --red: #ef4444; --amber: #f59e0b; --purple: #a78bfa; --pink: #f472b6;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
-    header { height: 50px; background: #0b1120; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; padding: 0 14px; gap: 10px; }
-    .brand { font-weight: 700; color: var(--accent); font-size: 13px; white-space: nowrap; }
-    .proj-bar { display: flex; align-items: center; gap: 5px; background: #162032; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); }
-    .proj-bar label { font-size: 11px; color: var(--muted); text-transform: uppercase; font-weight: 700; }
-    select, input.mini { background: #0f172a; color: #fff; border: 1px solid var(--border); border-radius: 4px; padding: 4px 7px; font-size: 12px; outline: none; }
-    .telemetry { display: flex; gap: 10px; font-size: 11px; font-family: monospace; white-space: nowrap; }
-    .telemetry span b { color: var(--green); }
-
-    .main { flex: 1; display: grid; grid-template-columns: 235px 1.25fr 1.15fr 260px; gap: 1px; background: var(--border); overflow: hidden; }
-    .pane { background: var(--panel); display: flex; flex-direction: column; overflow: hidden; }
-    .pane-head { padding: 8px 10px; background: #162032; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; gap: 6px; }
-
-    /* CODESYS 2.3 POU Navigator Tree */
-    .tree-section { padding: 8px; border-bottom: 1px solid var(--border); }
-    .tree-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
-    .tree-item { padding: 5px 8px; border-radius: 4px; cursor: pointer; font-size: 12px; font-family: monospace; display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; color: var(--text); }
-    .tree-item:hover { background: #26354d; }
-    .tree-item.active { background: var(--accent); color: #0f172a; font-weight: 700; }
-    .tag-pou { font-size: 10px; padding: 1px 5px; border-radius: 3px; font-weight: 700; }
-    .t-prg { background: rgba(34,197,94,0.2); color: var(--green); }
-    .t-fb { background: rgba(56,189,248,0.2); color: var(--accent); }
-    .t-fun { background: rgba(167,139,250,0.2); color: var(--purple); }
-    .t-cfg { background: rgba(245,158,11,0.2); color: var(--amber); }
-    .t-gvl { background: rgba(244,114,182,0.18); color: var(--pink); }
-
-    .create-pou-box { padding: 8px; background: #121b2b; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
-    .create-pou-row { display: flex; gap: 4px; }
-
-    textarea { flex: 1; width: 100%; background: #0b1120; color: #f8fafc; border: none; padding: 12px; font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 13px; line-height: 1.5; resize: none; outline: none; }
-    .console { height: 92px; background: #090d16; border-top: 1px solid var(--border); padding: 8px 10px; font-family: monospace; font-size: 11.5px; overflow-y: auto; color: var(--muted); white-space: pre-wrap; }
-
-    button { background: #334155; color: var(--text); border: none; padding: 6px 9px; border-radius: 4px; cursor: pointer; font-size: 11.5px; font-weight: 600; transition: filter 0.12s, opacity 0.12s; }
-    button:hover:not(:disabled) { filter: brightness(1.15); }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    button.primary { background: var(--green); color: #052e16; }
-    button.danger { background: var(--red); color: #fff; }
-    button.warn { background: var(--amber); color: #000; }
-    button.info { background: #0284c7; color: #fff; }
-
-    .scroll { flex: 1; overflow-y: auto; padding: 8px; }
-    table { width: 100%; border-collapse: collapse; font-size: 11.5px; font-family: monospace; }
-    th, td { padding: 5px 6px; text-align: left; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); position: sticky; top: 0; background: var(--panel); }
-    .badge { padding: 2px 5px; border-radius: 3px; font-size: 10.5px; font-weight: 700; }
-    .b-true { background: rgba(34,197,94,0.2); color: var(--green); }
-    .b-false { background: rgba(148,163,184,0.15); color: var(--muted); }
-    .b-retain { background: rgba(167,139,250,0.2); color: var(--purple); font-size: 9.5px; margin-left: 3px; padding: 1px 4px; border-radius: 3px; }
-    .dir-IN { color: #38bdf8; } .dir-OUT { color: #f472b6; } .dir-VAR { color: #a78bfa; }
-
-    .card { background: #0f172a; border: 1px solid var(--border); border-radius: 6px; padding: 10px; margin-bottom: 10px; }
-    .card h4 { font-size: 11px; color: var(--muted); margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.04em; }
-    .rt-status-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; font-size: 12px; }
-    .rt-pill { padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; font-family: monospace; }
-    .rt-running { background: rgba(34,197,94,0.18); color: var(--green); border: 1px solid rgba(34,197,94,0.35); }
-    .rt-paused { background: rgba(245,158,11,0.18); color: var(--amber); border: 1px solid rgba(245,158,11,0.35); }
-    .rt-stopped { background: rgba(239,68,68,0.18); color: var(--red); border: 1px solid rgba(239,68,68,0.35); }
-    .rt-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-    .rt-grid button { width: 100%; padding: 8px 6px; display: flex; align-items: center; justify-content: center; gap: 5px; }
-    .rt-meta { font-family: monospace; font-size: 11px; color: var(--muted); display: flex; flex-direction: column; gap: 5px; }
-    .rt-meta div { display: flex; justify-content: space-between; }
-    .rt-meta b { color: var(--text); }
-    .hint { font-size: 10.5px; color: var(--muted); line-height: 1.35; }
-
-    .io-map-row { display:grid; grid-template-columns: 1fr 1.4fr 66px 54px 54px 86px 22px 24px; gap:4px; align-items:center; margin:6px 0; }
-    .io-map-row select, .io-map-row input { min-width:0; width:100%; font-size:10px; padding:4px 3px; }
-    .io-map-row .io-enabled { width:auto; justify-self:center; }
-    .io-map-head { display:grid; grid-template-columns: 1fr 1.4fr 66px 54px 54px 86px 22px 24px; gap:4px; color:var(--muted); font-size:9px; }
-    .io-status { font:10px monospace; color:var(--muted); line-height:1.5; margin-top:7px; white-space:pre-wrap; }
-    .io-good { color:var(--green); } .io-bad { color:var(--red); } .io-unknown { color:var(--amber); }
-    .io-actions { display:flex; gap:5px; margin-top:8px; }
-    .io-actions button { flex:1; }
-    .io-sub { color:var(--muted); font-size:9px; line-height:1.4; margin-top:5px; }
-    @media (max-width: 1200px) { .main { grid-template-columns: 200px 1fr 1fr 235px; } .io-map-row,.io-map-head { grid-template-columns: 1fr 1fr 58px 48px 48px 75px 20px 22px; } }
-  </style>
+:root{color-scheme:dark;--bg:#0b1020;--surface:#111a2d;--surface2:#172238;--surface3:#1d2b45;--line:#293852;--text:#e7edf7;--muted:#91a0b8;--accent:#65b8ff;--green:#42d392;--amber:#f4bd5e;--red:#ff6b78;--purple:#b7a0ff;--pink:#f08ac2}
+*{box-sizing:border-box;margin:0;padding:0}body{height:100vh;overflow:hidden;background:var(--bg);color:var(--text);font:13px Inter,"Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column}
+header{height:58px;flex:none;display:flex;align-items:center;gap:18px;padding:0 18px;background:#0d1527;border-bottom:1px solid var(--line)}.brand{font-weight:800;font-size:15px;letter-spacing:.2px;color:#dcecff;white-space:nowrap}.brand em{font-style:normal;color:var(--accent)}.proj-bar{display:flex;align-items:center;gap:6px;min-width:0}.proj-bar label,.eyebrow{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--muted);font-weight:800}.telemetry{margin-left:auto;display:flex;gap:14px;font:11px ui-monospace,monospace;color:var(--muted);white-space:nowrap}.telemetry b{color:var(--green)}
+select,input.mini{background:#0b1426;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:7px 8px;font-size:12px;min-width:0}button{background:#263650;color:var(--text);border:1px solid #344763;padding:7px 10px;border-radius:6px;cursor:pointer;font-size:11px;font-weight:700;white-space:nowrap}button:hover:not(:disabled){filter:brightness(1.18)}button:disabled{opacity:.4;cursor:not-allowed}button.primary{background:#174f43;border-color:#24735f;color:#a6f1d2}button.danger{background:#512c3a;border-color:#7a4050;color:#ffb5bd}button.warn{background:#5a4728;border-color:#826334;color:#ffe0a2}button.info{background:#173f61;border-color:#2d6592;color:#b8e2ff}
+.main{flex:1;min-height:0;display:grid;grid-template-columns:252px minmax(420px,1fr) 330px;gap:10px;padding:10px;background:var(--bg)}.pane{min-width:0;min-height:0;background:var(--surface);border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;overflow:hidden}.pane-head{height:43px;flex:none;padding:0 13px;background:var(--surface2);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:800}.pane-head small{color:var(--muted);font-weight:500}.scroll{overflow:auto;min-height:0;flex:1;padding:10px}.tree-toolbar{padding:10px;border-bottom:1px solid var(--line);display:grid;gap:7px}.tree-toolbar .create-pou-row{display:flex;gap:5px}.tree-toolbar input,.tree-toolbar select{width:100%}.tree-group{padding:10px 8px 7px;border-bottom:1px solid rgba(41,56,82,.6)}.tree-title{font-size:10px;letter-spacing:.11em;text-transform:uppercase;color:#7f91ad;font-weight:800;margin:0 5px 7px;display:flex;justify-content:space-between}.tree-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px;border-radius:6px;color:#c5d1e4;font-size:12px;cursor:pointer;margin:2px 0}.tree-item:before{content:"";width:6px;height:6px;border-radius:2px;background:#60738f;flex:none}.tree-item:hover{background:#1b2a43}.tree-item.active{background:#173b5b;color:#d9efff;box-shadow:inset 2px 0 var(--accent)}.tree-item.active:before{background:var(--accent)}.tag-pou{font:9px ui-monospace,monospace;padding:2px 5px;border-radius:4px;background:#26344c;color:#b4c3d9}.t-prg{color:var(--green)}.t-fb{color:var(--accent)}.t-fun{color:var(--purple)}.t-cfg{color:var(--amber)}.t-gvl{color:var(--pink)}
+.center{display:flex;flex-direction:column;min-width:0;min-height:0;gap:9px}.declarations{flex:none;max-height:34%;min-height:140px;background:var(--surface);border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;overflow:hidden}.section-head{height:38px;flex:none;padding:0 12px;background:var(--surface2);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between}.section-head strong{font-size:12px}.section-head span{font-size:10px;color:var(--muted)}.decl-scroll{overflow:auto;flex:1}table{width:100%;border-collapse:collapse;font:11px ui-monospace,monospace}th,td{text-align:left;padding:6px 9px;border-bottom:1px solid rgba(41,56,82,.7);white-space:nowrap}th{position:sticky;top:0;background:#131f34;color:#91a0b8;font:9px Inter,sans-serif;text-transform:uppercase;letter-spacing:.08em}td{color:#d8e2f1}.value-cell{font-weight:800;color:#b8e4ff}.b-true{color:var(--green)}.b-false{color:var(--muted)}.b-retain{color:var(--purple);font-size:9px}.force-on{color:var(--amber)}.code-pane{flex:1;min-height:0;background:var(--surface);border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;overflow:hidden}.code-head{height:42px;flex:none;padding:0 12px;display:flex;align-items:center;justify-content:space-between;background:var(--surface2);border-bottom:1px solid var(--line);gap:8px}.code-head code{color:var(--accent);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.code-actions{display:flex;gap:6px}.code-wrap{position:relative;flex:1;min-height:0;background:#0b1220;overflow:hidden;font:13px/1.65 "Cascadia Code","Fira Code",Consolas,monospace;tab-size:2}.code-wrap pre,.code-wrap textarea{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:14px 18px;border:0;white-space:pre;overflow:auto;font:inherit;line-height:inherit;tab-size:2}.code-wrap pre{pointer-events:none;color:#d6e1f1}.code-wrap textarea{resize:none;background:transparent;color:transparent;caret-color:#fff;outline:none;z-index:2;-webkit-text-fill-color:transparent}.code-wrap textarea::selection{background:rgba(83,151,220,.35)}.tok-key{color:#c6a5ff}.tok-type{color:#72c9e8}.tok-num{color:#f6c177}.tok-str{color:#a8dba8}.tok-comment{color:#71829b;font-style:italic}.tok-op{color:#e6a6b8}.console{height:66px;flex:none;overflow:auto;padding:8px 12px;background:#080e19;border-top:1px solid var(--line);font:10px/1.5 ui-monospace,monospace;color:var(--muted);white-space:pre-wrap}
+.inner-tabs{display:flex;gap:5px;margin-bottom:9px}.inner-tabs button{flex:1;padding:7px 4px;font-size:9px}.inner-page{display:none}.inner-page.active{display:block}.channel-table{font-size:10px}.right-tabs{display:flex;gap:3px;padding:7px;background:#101a2d;border-bottom:1px solid var(--line)}.tab-btn{flex:1;padding:8px 4px;background:transparent;border-color:transparent;color:var(--muted)}.tab-btn.active{background:#1b3552;border-color:#2b5277;color:#d9efff}.tab-page{display:none;overflow:auto;flex:1;padding:11px}.tab-page.active{display:block}.card{background:#0c1527;border:1px solid var(--line);border-radius:8px;padding:11px;margin-bottom:10px}.card h4{font-size:10px;color:#8fa1bd;text-transform:uppercase;letter-spacing:.1em;margin-bottom:10px}.rt-status-row{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}.rt-pill{padding:4px 9px;border-radius:20px;font:10px ui-monospace,monospace;font-weight:800}.rt-running{background:#123d32;color:#76e3b5}.rt-paused{background:#4b3b20;color:#ffdb91}.rt-stopped{background:#492631;color:#ffabb5}.rt-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}.rt-grid button{padding:9px 5px}.rt-meta{display:grid;gap:8px;font:10px ui-monospace,monospace;color:var(--muted)}.rt-meta div{display:flex;justify-content:space-between;gap:8px}.rt-meta b{color:#dce7f6}.hint,.io-sub{font-size:10px;line-height:1.45;color:var(--muted)}.io-map-row,.io-map-head{display:grid;grid-template-columns:1fr 1.2fr 48px 45px 45px 70px 18px 22px;gap:3px;align-items:center;margin:6px 0}.io-map-row select,.io-map-row input{width:100%;min-width:0;padding:4px 2px;font-size:9px}.io-map-row .io-enabled{width:auto}.io-map-head{font-size:8px;color:var(--muted)}.io-status{font:10px/1.5 ui-monospace,monospace;color:var(--muted);margin-top:8px;white-space:pre-wrap}.io-good{color:var(--green)}.io-bad{color:var(--red)}.io-unknown{color:var(--amber)}.io-actions{display:flex;gap:4px;margin-top:8px}.io-actions button{flex:1;padding:7px 4px;font-size:9px}.task-item{padding:7px 0;border-bottom:1px solid var(--line);font:11px ui-monospace,monospace}.task-item b{color:#dceaff}.status-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:6px}
+@media(max-width:1250px){.main{grid-template-columns:220px minmax(380px,1fr) 300px;gap:7px;padding:7px}.telemetry{gap:7px;font-size:10px}.brand{font-size:13px}}@media(max-width:980px){body{overflow:auto;height:auto;min-height:100vh}.main{grid-template-columns:210px minmax(0,1fr);grid-template-rows:minmax(600px,1fr) auto;overflow:visible}.right-pane{grid-column:1/-1;min-height:420px}.telemetry{display:none}.declarations{max-height:260px}}
+</style>
 </head>
 <body>
   <header>
@@ -110,169 +38,51 @@
   </header>
 
   <div class="main">
-    <!-- 1. НАВИГАТОР POU И ЗАДАЧ -->
     <section class="pane">
-      <div class="pane-head">
-        <span>POU & Task Manager</span>
+      <div class="pane-head"><span>PROJECT EXPLORER</span><small id="tree-project-label">IEC 61131-3</small></div>
+      <div class="tree-toolbar">
+        <div class="eyebrow">Создать объект</div>
+        <div class="create-pou-row"><select id="new-pou-type" onchange="onPouTypeChange()"><option value="PROGRAM">PROGRAM</option><option value="FUNCTION_BLOCK">FUNCTION BLOCK</option><option value="FUNCTION">FUNCTION</option></select><select id="new-pou-lang" style="width:65px"><option>ST</option><option>SFC</option><option>FBD</option><option>IL</option><option>LD</option></select></div>
+        <div class="create-pou-row"><input id="new-pou-name" class="mini" placeholder="Имя POU"><button class="info" onclick="createPou()">+ Add</button></div>
+        <select id="new-pou-ret" style="display:none"><option>REAL</option><option>BOOL</option><option>INT</option><option>DINT</option></select>
+        <div id="prg-task-bind-row" class="create-pou-row"><input type="checkbox" id="bind-to-task" checked><label for="bind-to-task" class="hint">Включить в Task</label><input id="bind-task-name" class="mini" value="MainTask"></div>
+        <div class="create-pou-row"><input id="new-gvl-name" class="mini" placeholder="Имя Global Variable List"><button onclick="createGvl()">+ GVL</button></div>
       </div>
-
-      <div class="create-pou-box">
-        <div class="tree-title">Новый объект POU</div>
-        <div class="create-pou-row">
-          <select id="new-pou-type" onchange="onPouTypeChange()" style="flex:1">
-            <option value="PROGRAM">PROGRAM (PRG)</option>
-            <option value="FUNCTION_BLOCK">FUNCTION_BLOCK (FB)</option>
-            <option value="FUNCTION">FUNCTION (FUN)</option>
-          </select>
-          <select id="new-pou-lang" style="width:74px;" title="Язык МЭК 61131-3">
-            <option value="ST">ST</option>
-            <option value="SFC">SFC</option>
-            <option value="FBD">FBD</option>
-            <option value="IL">IL</option>
-            <option value="LD">LD</option>
-          </select>
-          <select id="new-pou-ret" style="width:74px; display:none;" title="Тип возврата FUNCTION">
-            <option value="REAL">REAL</option>
-            <option value="BOOL">BOOL</option>
-            <option value="INT">INT</option>
-            <option value="DINT">DINT</option>
-          </select>
-        </div>
-        <div class="create-pou-row">
-          <input id="new-pou-name" class="mini" placeholder="Имя (напр. PRG_Valve)" style="flex:1" />
-          <button class="info" onclick="createPou()">+ Создать</button>
-        </div>
-        <div id="prg-task-bind-row" class="create-pou-row" style="align-items:center;">
-          <input type="checkbox" id="bind-to-task" checked />
-          <label for="bind-to-task" style="font-size:11px; color:var(--muted);">В задачу (только PRG):</label>
-          <input id="bind-task-name" class="mini" value="MainTask" style="width:82px;" />
-        </div>
-        <div class="hint">Правило CODESYS 2.3: задачи (TASK) запускают только <b>PROGRAM</b>; FB и FUN вызываются из кода.</div>
-      </div>
-
-      <div class="create-pou-box">
-        <div class="tree-title">Global Variable List (GVL)</div>
-        <div class="create-pou-row">
-          <input id="new-gvl-name" class="mini" placeholder="Имя (напр. GVL_Process)" style="flex:1" />
-          <button class="info" onclick="createGvl()">+ GVL</button>
-        </div>
-        <div class="hint">Глобальные объявления VAR_GLOBAL. Доступ из POU через VAR_EXTERNAL.</div>
-      </div>
-
-      <div class="scroll">
-        <div class="tree-section">
-          <div class="tree-title">Global Variable Lists</div>
-          <div id="gvl-tree"></div>
-        </div>
-        <div class="tree-section">
-          <div class="tree-title">Файлы POU и конфигурации (src/*.st)</div>
-          <div id="pou-tree"></div>
-        </div>
-
-        <div class="tree-section" style="border-bottom:none;">
-          <div class="tree-title">Привязка PRG к TASK</div>
-          <div style="display:flex; flex-direction:column; gap:5px;">
-            <input id="task-target-name" class="mini" value="MainTask" placeholder="Имя TASK" />
-            <select id="task-prg-select"></select>
-            <button onclick="bindExistingPrg()">Назначить PRG на TASK</button>
-          </div>
-          <div id="task-list" style="margin-top:8px; font-family:monospace; font-size:11px; color:var(--muted);"></div>
-        </div>
+      <div class="scroll" style="padding:5px 8px">
+        <div class="tree-group"><div class="tree-title">Function</div><div id="function-tree"></div></div>
+        <div class="tree-group"><div class="tree-title">Function Block</div><div id="fb-tree"></div></div>
+        <div class="tree-group"><div class="tree-title">Programs <span id="program-count"></span></div><div id="pou-tree"></div></div>
+        <div class="tree-group"><div class="tree-title">Data Types</div><div class="tree-item" onclick="showTreeNotice('Пользовательские типы данных появятся после добавления DUT в проект.')"> <span>Data Types / DUT</span><span class="tag-pou">DUT</span></div></div>
+        <div class="tree-group"><div class="tree-title">Global Variables</div><div id="gvl-tree"></div><div class="create-pou-row" style="margin:7px 4px"><input id="task-target-name" class="mini" value="MainTask" placeholder="Task name"><select id="task-prg-select"></select></div><button style="width:100%" onclick="bindExistingPrg()">Bind PROGRAM to Task</button><div id="task-list" class="hint" style="margin:8px 4px"></div></div>
+        <div class="tree-group"><div class="tree-title">Library</div><div class="tree-item" onclick="showTreeNotice('Системная библиотека IEC: типы, стандартные функции и FB.')"><span>IEC Standard Library</span><span class="tag-pou">SYS</span></div><div class="tree-item" onclick="showTreeNotice('Пользовательские библиотеки будут доступны после подключения менеджера библиотек.')"><span>User Libraries</span><span class="tag-pou">LIB</span></div></div>
       </div>
     </section>
 
-    <!-- 2. РЕДАКТОР ST И КОМПИЛЯЦИЯ -->
-    <section class="pane">
-      <div class="pane-head">
-        <span>IEC/ST/GVL редактор: <code id="current-file-label" style="color:var(--accent)">-</code></span>
-        <div style="display:flex; gap:6px;">
-          <button class="danger" onclick="deleteCurrentFile()">Удалить файл</button>
-          <button class="primary" onclick="compileAndReload()">▶ Compile & Online Change</button>
-        </div>
+    <section class="center">
+      <div class="declarations">
+        <div class="section-head"><strong>Объявление переменных <span style="color:var(--accent)">· LIVE WATCH</span></strong><span id="decl-count">0 variables · values update online</span></div>
+        <div class="decl-scroll"><table><thead><tr><th>Variable</th><th>Class</th><th>Type</th><th>Address</th><th>Initial / Live value</th><th>Force / Write</th></tr></thead><tbody id="declaration-body"><tr><td colspan="6" class="hint">Выберите POU или GVL — значения появятся при запуске контроллера.</td></tr></tbody></table></div>
       </div>
-      <textarea id="editor" spellcheck="false"></textarea>
-      <div class="console" id="console">Готов к сборке (MatIEC → TinyCC → SharedArrayBuffer)...</div>
-    </section>
-
-    <!-- 3. ONLINE DEBUGGER C-МОДУЛЯ -->
-    <section class="pane">
-      <div class="pane-head">
-        <span>Live C-Debugger (20 Гц)</span>
-        <input id="filter" class="mini" placeholder="Фильтр тегов..." style="width:120px;" />
-      </div>
-      <div class="scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>Переменная C-модуля</th>
-              <th>Класс</th>
-              <th>Тип</th>
-              <th>Значение</th>
-              <th>Force</th>
-            </tr>
-          </thead>
-          <tbody id="watch-body"></tbody>
-        </table>
+      <div class="code-pane">
+        <div class="code-head"><div style="min-width:0"><div class="eyebrow">Structured Text Editor</div><code id="current-file-label">-</code></div><div class="code-actions"><button class="danger" onclick="deleteCurrentFile()">Delete</button><button class="primary" onclick="compileAndReload()">▶ Build / Online Change</button></div></div>
+        <div class="code-wrap"><pre id="editor-highlight" aria-hidden="true"></pre><textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" oninput="syncSyntaxHighlight()" onscroll="syncEditorScroll()"></textarea></div>
+        <div class="console" id="console">Ready · IEC compiler → native runtime</div>
       </div>
     </section>
 
-    <!-- 4. УПРАВЛЕНИЕ РАНТАЙМОМ -->
-    <section class="pane">
-      <div class="pane-head">
-        <span>Управление Runtime</span>
-        <button onclick="sysAction('saveRetain')" title="Сохранить RETAIN на диск">💾 RETAIN</button>
+    <section class="pane right-pane">
+      <div class="pane-head"><span>CONTROL CENTER</span><span class="hint">PLC / TASK / I/O</span></div>
+      <div class="right-tabs"><button class="tab-btn active" data-tab="controller" onclick="switchRightTab('controller',this)">Controller</button><button class="tab-btn" data-tab="tasks" onclick="switchRightTab('tasks',this)">Tasks</button><button class="tab-btn" data-tab="channels" onclick="switchRightTab('channels',this)">Plugin Channels</button></div>
+      <div id="tab-controller" class="tab-page active">
+        <div class="card"><h4>Controller state</h4><div class="rt-status-row"><span class="hint">Runtime</span><span id="rt-state-badge" class="rt-pill rt-stopped">STOPPED</span></div><div class="rt-grid"><button id="btn-rt-pause" class="warn" onclick="runtimeAction('pause')">Ⅱ Pause</button><button id="btn-rt-resume" class="primary" onclick="runtimeAction('resume')">▶ Resume</button><button id="btn-rt-restart" class="info" onclick="runtimeAction('restart')">↻ Restart</button><button id="btn-rt-stop" class="danger" onclick="runtimeAction('stop')">■ Stop</button></div></div>
+        <div class="card"><h4>Scan cycle telemetry</h4><div class="rt-meta"><div><span>Task period</span><b id="rt-target">10000 µs</b></div><div><span>Last scan</span><b id="rt-last-scan">0 µs</b></div><div><span>Max scan</span><b id="rt-max-scan">0 µs</b></div><div><span>OS jitter</span><b id="rt-jitter">0 µs</b></div><div><span>Overruns</span><b id="rt-overruns">0</b></div></div><button style="width:100%;margin-top:10px" onclick="sysAction('resetMaxScan')">Reset Max Scan</button></div>
+        <div class="card"><h4>Runtime persistence</h4><button style="width:100%" onclick="sysAction('saveRetain')">💾 Save RETAIN</button></div>
       </div>
-      <div class="scroll">
-        <div class="card">
-          <h4>Жизненный цикл ПЛК</h4>
-          <div class="rt-status-row">
-            <span style="color:var(--muted);">Состояние:</span>
-            <span id="rt-state-badge" class="rt-pill rt-stopped">STOPPED</span>
-          </div>
-          <div class="rt-grid">
-            <button id="btn-rt-pause" class="warn" onclick="runtimeAction('pause')">⏸ Пауза</button>
-            <button id="btn-rt-resume" class="primary" onclick="runtimeAction('resume')">▶ Возобновить</button>
-            <button id="btn-rt-restart" class="info" onclick="runtimeAction('restart')">↻ Перезагрузить</button>
-            <button id="btn-rt-stop" class="danger" onclick="runtimeAction('stop')">⏹ Остановить</button>
-          </div>
-        </div>
-
-        <div class="card">
-          <h4>Метрики цикла C-потока</h4>
-          <div class="rt-meta">
-            <div><span>Период цикла:</span><b id="rt-target">10000 µs</b></div>
-            <div><span>Последний скан:</span><b id="rt-last-scan">0 µs</b></div>
-            <div><span>Пиковый скан:</span><b id="rt-max-scan">0 µs</b></div>
-            <div><span>Джиттер ОС:</span><b id="rt-jitter">0 µs</b></div>
-            <div><span>Overruns:</span><b id="rt-overruns">0</b></div>
-          </div>
-          <div style="margin-top:8px;">
-            <button style="width:100%;" onclick="sysAction('resetMaxScan')">Сбросить пик Max Scan</button>
-          </div>
-        </div>
-
-        <div class="card" id="io-mapping-card">
-          <h4>I/O Mapping · Plugin Host ↔ IEC GVL</h4>
-          <div class="rt-meta">
-            <div><span>Modbus plugin:</span><b id="io-plugin-state">неизвестно</b></div>
-            <div><span>Привязок:</span><b id="io-mapping-count">0</b></div>
-            <div><span>Активных:</span><b id="io-mapping-active">0</b></div>
-          </div>
-          <div class="io-map-head" style="margin-top:10px;">
-            <span>Канал</span><span>IEC переменная</span><span>Dir</span><span>Scale</span><span>Offset</span><span>Bad quality</span><span>On</span>
-          </div>
-          <div id="io-mapping-rows"><div class="hint">Загрузка конфигурации...</div></div>
-          <div class="io-actions">
-            <button class="info" onclick="addIoMapping()">+ Привязка</button>
-            <button onclick="refreshIoMappings()">↻ Обновить</button>
-            <button class="primary" onclick="saveIoMappings()">Сохранить</button>
-          </div>
-          <div class="io-sub">Scale/Offset: IEC = канал × scale + offset. HOLD сохраняет последнее значение; SAFE_VALUE подставляет safeValue; DISABLE_UPDATE прекращает обновление до восстановления качества.</div>
-          <div id="io-mapping-status" class="io-status">Статус привязок не загружен.</div>
-        </div>
-      </div>
+      <div id="tab-tasks" class="tab-page"><div class="card"><h4>Task configuration</h4><div id="task-list-tab" class="hint">Загрузка задач...</div><div style="margin-top:12px"><label class="eyebrow">Task name</label><input id="task-target-name-copy" class="mini" value="MainTask" style="width:100%;margin:5px 0" oninput="document.getElementById('task-target-name').value=this.value"><label class="eyebrow">Program instance</label><select id="task-prg-select-copy" style="width:100%;margin:5px 0" onchange="document.getElementById('task-prg-select').value=this.value"></select><button style="width:100%;margin-top:5px" onclick="bindExistingPrg()">Assign PROGRAM</button></div></div><div class="card"><h4>Task execution model</h4><p class="hint">Задача вызывает назначенные PROGRAM. Function и Function Block выполняются только при вызове из IEC-кода.</p></div></div>
+      <div id="tab-channels" class="tab-page"><div class="inner-tabs"><button class="tab-btn active" onclick="switchChannelTab('modbus-channels',this)">Modbus channels</button><button class="tab-btn" onclick="switchChannelTab('io-map',this)">I/O Mapping</button></div><div id="inner-modbus-channels" class="inner-page active"><div class="card"><h4>Plugin channel catalog</h4><div class="rt-meta"><div><span>Plugin</span><b id="io-plugin-state-catalog">Modbus</b></div><div><span>Configured channels</span><b id="io-channel-count">0</b></div></div><div style="overflow:auto;margin-top:8px"><table class="channel-table"><thead><tr><th>ID</th><th>Channel</th><th>Type</th><th>Address</th><th>Poll</th></tr></thead><tbody id="plugin-channel-body"><tr><td colspan="5" class="hint">Loading channels...</td></tr></tbody></table></div><p class="hint" style="margin-top:8px">Параметры физического канала читаются из plugins/modbus/config.json. В этой версии здесь доступен просмотр; изменение адресов/типов требует отдельного API конфигурации драйвера.</p></div></div><div id="inner-io-map" class="inner-page"><div class="card"><h4>Plugin status</h4><div class="rt-meta"><div><span>Modbus plugin</span><b id="io-plugin-state">unknown</b></div><div><span>Mappings</span><b id="io-mapping-count">0</b></div><div><span>Enabled</span><b id="io-mapping-active">0</b></div></div></div><div class="card" id="io-mapping-card"><h4>Channel ↔ IEC variable mapping</h4><div class="io-map-head"><span>Channel</span><span>IEC path</span><span>Dir</span><span>Scale</span><span>Offset</span><span>Bad Q</span><span>On</span><span></span></div><div id="io-mapping-rows"><div class="hint">Loading mapping...</div></div><div class="io-actions"><button class="info" onclick="addIoMapping()">+ Add</button><button onclick="refreshIoMappings()">↻</button><button class="primary" onclick="saveIoMappings()">Save</button></div><p class="io-sub" style="margin-top:8px">Scale: IEC = channel × scale + offset. Bad quality: HOLD / SAFE_VALUE / DISABLE_UPDATE.</p><div id="io-mapping-status" class="io-status">No diagnostics yet.</div></div><div class="card"><h4>Channel diagnostics</h4><p class="hint">Quality, age and mapping resolution are shown above. Network polling is performed by Plugin Host outside the PLC scan thread.</p></div></div></div>
     </section>
   </div>
+  <div style="display:none"><input id="filter" class="mini"><table><tbody id="watch-body"></tbody></table></div>
 
   <script>
     let activeProject = '';
@@ -280,6 +90,71 @@
     let files = [];
     let currentFile = null;
     let structure = { programs: [], functionBlocks: [], functions: [], tasks: [] };
+    let liveVariables = [];
+    function showTreeNotice(message) { logMsg(message, '#91a0b8'); }
+    function switchRightTab(name, button) { document.querySelectorAll('.tab-page').forEach(x => x.classList.remove('active')); document.querySelectorAll('.right-tabs .tab-btn').forEach(x => x.classList.remove('active')); document.getElementById('tab-' + name).classList.add('active'); button.classList.add('active'); }
+    function switchChannelTab(name,button){ document.querySelectorAll('#tab-channels .inner-page').forEach(x=>x.classList.remove('active')); document.querySelectorAll('#tab-channels .inner-tabs .tab-btn').forEach(x=>x.classList.remove('active')); document.getElementById('inner-'+name).classList.add('active'); button.classList.add('active'); }
+    function renderPluginChannels(){ const channels=ioMappingData.channels||[]; const body=document.getElementById('plugin-channel-body'); if(!body)return; document.getElementById('io-channel-count').textContent=channels.length; body.innerHTML=channels.length?channels.map(c=>`<tr><td>${ioEsc(c.id)}</td><td>${ioEsc(c.title||c.chan||'')}</td><td>${ioEsc(c.vartype||'—')}</td><td>${ioEsc(c.address||'—')}</td><td>${c.pollp===false?'NO':'YES'}</td></tr>`).join(''):'<tr><td colspan="5" class="hint">No channels in plugin config</td></tr>'; }
+    function syncEditorScroll(){ const e=document.getElementById('editor'), p=document.getElementById('editor-highlight'); p.scrollTop=e.scrollTop; p.scrollLeft=e.scrollLeft; }
+    function syncSyntaxHighlight(){
+      const e=document.getElementById('editor'), p=document.getElementById('editor-highlight');
+      const src=e.value;
+      const keywords=/^(PROGRAM|END_PROGRAM|FUNCTION_BLOCK|END_FUNCTION_BLOCK|FUNCTION|END_FUNCTION|VAR|VAR_EXTERNAL|VAR_GLOBAL|VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_CONFIG|VAR_ACCESS|VAR_STAT|END_VAR|CONSTANT|RETAIN|NON_RETAIN|IF|THEN|ELSE|ELSIF|END_IF|CASE|OF|END_CASE|FOR|TO|BY|DO|END_FOR|WHILE|END_WHILE|REPEAT|UNTIL|END_REPEAT|RETURN|EXIT|CONTINUE|TRUE|FALSE|AND|OR|XOR|NOT|MOD|REF_TO|AT|TASK|WITH|PRIORITY|INTERVAL|SINGLE|R_TRIG|F_TRIG|TON|TOF|TP|CTU|CTD|CTUD|F_TRIG|R_TRIG)$/i;
+      const types=/^(BOOL|BYTE|WORD|DWORD|LWORD|SINT|INT|DINT|LINT|USINT|UINT|UDINT|ULINT|REAL|LREAL|TIME|LTIME|DATE|LDATE|TOD|LTOD|DT|LDT|STRING|WSTRING|CHAR|WCHAR|ANY|ANY_INT|ANY_REAL|ANY_NUM|ANY_BIT|ANY_STRING)$/i;
+      const re=/\(\*[\s\S]*?\*\)|\/\/[^\r\n]*|'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|\b[A-Za-z_][A-Za-z0-9_]*\b|\b\d+(?:\.\d+)?(?:_[A-Za-z0-9]+)?(?:ms|s|m|h|d)?\b/g;
+      const esc=v=>v.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      let out='',last=0,m;
+      while((m=re.exec(src))){
+        out+=esc(src.slice(last,m.index));
+        const t=m[0];
+        let cls='';
+        if(t.startsWith('(*')||t.startsWith('//')) cls='tok-comment';
+        else if(t[0]==="'"||t[0]==='"') cls='tok-str';
+        else if(/^\d/.test(t)) cls='tok-num';
+        else if(types.test(t)) cls='tok-type';
+        else if(keywords.test(t)) cls='tok-key';
+        out+=cls?`<span class="${cls}">${esc(t)}</span>`:esc(t);
+        last=re.lastIndex;
+      }
+      out+=esc(src.slice(last));
+      p.innerHTML=out+'\n';
+    }
+
+    // Insert indentation instead of moving focus when Tab is pressed in the ST editor.
+    function handleEditorKeydown(event){
+      if(event.key!=='Tab') return;
+      const editor=event.currentTarget;
+      event.preventDefault();
+      const start=editor.selectionStart, end=editor.selectionEnd, value=editor.value;
+      const indent='  ';
+      if(event.shiftKey){
+        const lineStart=value.lastIndexOf('\n',Math.max(0,start-1))+1;
+        const lineEnd=value.indexOf('\n',end);
+        const blockEnd=lineEnd===-1?value.length:lineEnd;
+        const selected=value.slice(lineStart,blockEnd);
+        const updated=selected.replace(/^(?:\t| {1,2})/gm,'');
+        const removed=selected.length-updated.length;
+        editor.value=value.slice(0,lineStart)+updated+value.slice(blockEnd);
+        const adjust=pos=>Math.max(lineStart,pos-Math.min(removed,Math.max(0,pos-lineStart)));
+        editor.setSelectionRange(adjust(start),adjust(end));
+      } else if(start!==end && value.slice(start,end).includes('\n')) {
+        const lineStart=value.lastIndexOf('\n',Math.max(0,start-1))+1;
+        const lineEnd=value.indexOf('\n',end);
+        const blockEnd=lineEnd===-1?value.length:lineEnd;
+        const selected=value.slice(lineStart,blockEnd);
+        const updated=selected.replace(/^/gm,indent);
+        editor.value=value.slice(0,lineStart)+updated+value.slice(blockEnd);
+        editor.setSelectionRange(start+indent.length,end+indent.length*(selected.split('\n').length));
+      } else {
+        editor.value=value.slice(0,start)+indent+value.slice(end);
+        editor.setSelectionRange(start+indent.length,start+indent.length);
+      }
+      editor.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    document.getElementById('editor').addEventListener('keydown',handleEditorKeydown);
+    function parseDeclarations(){ const active=files.find(f=>f.name===currentFile); if(!active)return []; const lines=active.content.split(/\r?\n/); const out=[]; let block=''; for(const line of lines){ const m=line.match(/^\s*(VAR(?:_GLOBAL|_INPUT|_OUTPUT|_IN_OUT|_TEMP|_CONFIG|_EXTERNAL|_ACCESS|_STAT)?(?:\s+(?:CONSTANT|RETAIN|NON_RETAIN))?|END_VAR)\b/i); if(m){ if(/^END_VAR/i.test(m[1])){block='';continue;} block=m[1].toUpperCase();continue;} if(!block)continue; const d=line.match(/^\s*([A-Za-z_][\w.]*)\s*(?:AT\s+(%[IQM][XBWD]?\d+(?:\.\d+)*)\s*)?:\s*([A-Za-z_][\w]*)\s*(?::=\s*(.*?))?\s*;/i); if(d)out.push({name:d[1],address:d[2]||'—',type:d[3].toUpperCase(),init:d[4]||'—',block}); } return out; }
+    function renderDeclarations(){ const decl=parseDeclarations(), body=document.getElementById('declaration-body'); const byName=new Map(liveVariables.map(v=>[v.name,v])); document.getElementById('decl-count').textContent=`${decl.length} declarations · live values`; if(!decl.length){body.innerHTML='<tr><td colspan="6" class="hint">В текущем файле нет блока VAR. Объявите переменные вверху POU.</td></tr>';return;} body.innerHTML=decl.map(d=>{const base=currentFile.replace(/\.[^.]+$/,''); const v=byName.get(d.name)||byName.get(base+'.'+d.name)||liveVariables.find(x=>x.name.endsWith('.'+d.name)); const value=v?String(v.value):d.init; const val=v?(v.iecType==='BOOL'?`<span class="${v.value?'b-true':'b-false'}">${v.value?'TRUE':'FALSE'}</span>`:`<span class="value-cell">${ioEsc(value)}</span>`):`<span style="color:#71829b">${ioEsc(value)}</span>`; const retain=v?.isRetain?'<span class="b-retain"> RETAIN</span>':''; const ctl=v&&v.iecType!=='TIME'?`<button class="${v.forced?'warn':''}" onclick='forceVar(${JSON.stringify(v.name)},${JSON.stringify(v.iecType)},${JSON.stringify(v.value)},${!!v.forced})'>${v.forced?'UNFORCE':'FORCE'}</button> <button onclick='writeVar(${JSON.stringify(v.name)},${JSON.stringify(v.iecType)},${JSON.stringify(v.value)})'>WRITE</button>`:'—'; return `<tr><td>${ioEsc(d.name)}${retain}</td><td>${ioEsc(d.block.replace('VAR_',''))}</td><td>${ioEsc(d.type)}</td><td>${ioEsc(d.address)}</td><td>${val}</td><td>${ctl}</td></tr>`;}).join(''); }
+
 
     let ioMappingData = { mappings: [], channels: [], variables: [], status: [] };
     const ioEsc = value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
@@ -291,7 +166,7 @@
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
         ioMappingData = { mappings: data.mappings || [], channels: data.channels || [], variables: data.variables || [], status: data.status || [] };
-        renderIoMappings();
+        renderIoMappings(); renderPluginChannels();
       } catch (err) {
         box.innerHTML = `<div class="hint io-bad">Не удалось загрузить I/O Mapping: ${ioEsc(err.message)}</div>`;
       }
@@ -498,23 +373,14 @@
     }
 
     function renderTree() {
-      const renderItems = (items) => items.map(f => {
-        const [badgeTxt, badgeCls] = detectFileBadge(f.content, f.name);
-        const activeCls = f.name === currentFile ? 'active' : '';
-        return `<div class="tree-item ${activeCls}" onclick="selectFile('${f.name}')">
-          <span>${f.name}</span>
-          <span class="tag-pou ${badgeCls}">${badgeTxt}</span>
-        </div>`;
-      }).join('');
-
-      const gvls = files.filter(f => isGvlFile(f.name));
-      const pouFiles = files.filter(f => !isGvlFile(f.name));
-      document.getElementById('gvl-tree').innerHTML = gvls.length
-        ? renderItems(gvls)
-        : '<div class="hint">GVL-файлы пока не созданы</div>';
-      document.getElementById('pou-tree').innerHTML = pouFiles.length
-        ? renderItems(pouFiles)
-        : '<div class="hint">POU-файлы отсутствуют</div>';
+      const renderItems = (items) => items.map(f => { const [badgeTxt,badgeCls]=detectFileBadge(f.content,f.name); return `<div class="tree-item ${f.name===currentFile?'active':''}" onclick="selectFile('${f.name}')"><span>${f.name}</span><span class="tag-pou ${badgeCls}">${badgeTxt}</span></div>`; }).join('');
+      const gvls=files.filter(f=>isGvlFile(f.name)); const pou=files.filter(f=>!isGvlFile(f.name));
+      document.getElementById('function-tree').innerHTML=renderItems(pou.filter(f=>detectFileBadge(f.content,f.name)[0]==='FUN'))||'<div class="hint">No functions</div>';
+      document.getElementById('fb-tree').innerHTML=renderItems(pou.filter(f=>detectFileBadge(f.content,f.name)[0]==='FB'))||'<div class="hint">No function blocks</div>';
+      document.getElementById('pou-tree').innerHTML=renderItems(pou.filter(f=>detectFileBadge(f.content,f.name)[0]==='PRG'||detectFileBadge(f.content,f.name)[0]==='CFG'||detectFileBadge(f.content,f.name)[0]==='ST'))||'<div class="hint">No programs</div>';
+      document.getElementById('program-count').textContent=structure.programs.length||'';
+      document.getElementById('gvl-tree').innerHTML=renderItems(gvls)||'<div class="hint">No global variable lists</div>';
+      const label=document.getElementById('tree-project-label'); if(label)label.textContent=activeProject||'IEC 61131-3';
     }
 
     function renderTaskControls() {
@@ -525,10 +391,12 @@
         sel.innerHTML = structure.programs.map(p => `<option value="${p.name}">${p.name} (PRG)</option>`).join('');
       }
 
+      const copySel=document.getElementById('task-prg-select-copy'); if(copySel) copySel.innerHTML=sel.innerHTML;
       const tList = document.getElementById('task-list');
       tList.innerHTML = structure.tasks.length
         ? structure.tasks.map(t => `<div>• <b>${t.name}</b> (${t.params})</div>`).join('')
         : '<div>Задачи не объявлены</div>';
+      const taskTab=document.getElementById('task-list-tab'); if(taskTab) taskTab.innerHTML=tList.innerHTML;
     }
 
     function renderEditor() {
@@ -537,11 +405,13 @@
         : '-';
       const active = files.find(f => f.name === currentFile);
       document.getElementById('editor').value = active ? active.content : '';
+      syncSyntaxHighlight(); renderDeclarations();
     }
 
     function saveCurrentToMemory() {
       const active = files.find(f => f.name === currentFile);
       if (active) active.content = document.getElementById('editor').value;
+      syncSyntaxHighlight(); renderDeclarations();
     }
 
     function selectFile(name) {
@@ -779,6 +649,7 @@
     const ws = new WebSocket(`ws://${location.host}`);
     ws.onmessage = (ev) => {
       const { isRunning, isPaused, telemetry, variables, plugin, ioMappings } = JSON.parse(ev.data);
+      liveVariables = variables || []; renderDeclarations();
 
       updateRuntimeControls(Boolean(isRunning), Boolean(isPaused));
       if (plugin) document.getElementById('io-plugin-state').textContent = plugin.state || 'unknown';
