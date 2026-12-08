@@ -99,20 +99,90 @@ typedef struct {
     float var_out_15; // ADDER2 (REAL) @ 108
     uint8_t var_out_16; // GSTART1 (BOOL) @ 112
     uint8_t restore_var_out_0; // per-variable Online Change restore marker @ 113
-    uint8_t restore_var_out_1; // per-variable Online Change restore marker @ 114
-    uint8_t restore_var_out_2; // per-variable Online Change restore marker @ 115
-    uint8_t restore_var_out_3; // per-variable Online Change restore marker @ 116
-    uint8_t restore_var_out_4; // per-variable Online Change restore marker @ 117
-    uint8_t restore_var_out_5; // per-variable Online Change restore marker @ 118
-    uint8_t restore_var_out_6; // per-variable Online Change restore marker @ 119
-    uint8_t restore_var_out_7; // per-variable Online Change restore marker @ 120
-    uint8_t restore_var_out_8; // per-variable Online Change restore marker @ 121
-    uint8_t restore_var_out_9; // per-variable Online Change restore marker @ 122
-    uint8_t restore_var_out_10; // per-variable Online Change restore marker @ 123
-    uint8_t restore_var_out_12; // per-variable Online Change restore marker @ 124
-    uint8_t restore_var_out_14; // per-variable Online Change restore marker @ 125
-    uint8_t restore_var_out_15; // per-variable Online Change restore marker @ 126
-    uint8_t restore_var_out_16; // per-variable Online Change restore marker @ 127
+    uint8_t force_var_out_0; // persistent Force marker @ 114
+    uint8_t force_value_var_out_0; // persistent Force value @ 115
+    uint8_t write_var_out_0; // one-shot Online Write marker @ 116
+    uint8_t write_value_var_out_0; // one-shot Online Write value @ 117
+    uint8_t restore_var_out_1; // per-variable Online Change restore marker @ 118
+    uint8_t force_var_out_1; // persistent Force marker @ 119
+    uint8_t force_value_var_out_1; // persistent Force value @ 120
+    uint8_t write_var_out_1; // one-shot Online Write marker @ 121
+    uint8_t write_value_var_out_1; // one-shot Online Write value @ 122
+    uint8_t restore_var_out_2; // per-variable Online Change restore marker @ 123
+    uint8_t force_var_out_2; // persistent Force marker @ 124
+    uint8_t force_value_var_out_2; // persistent Force value @ 125
+    uint8_t write_var_out_2; // one-shot Online Write marker @ 126
+    uint8_t write_value_var_out_2; // one-shot Online Write value @ 127
+    uint8_t restore_var_out_3; // per-variable Online Change restore marker @ 128
+    uint8_t force_var_out_3; // persistent Force marker @ 129
+    int16_t force_value_var_out_3; // persistent Force value @ 130
+    uint8_t write_var_out_3; // one-shot Online Write marker @ 132
+    uint8_t _pad_write_var_out_3[1];
+    int16_t write_value_var_out_3; // one-shot Online Write value @ 134
+    uint8_t restore_var_out_4; // per-variable Online Change restore marker @ 136
+    uint8_t force_var_out_4; // persistent Force marker @ 137
+    uint8_t force_value_var_out_4; // persistent Force value @ 138
+    uint8_t write_var_out_4; // one-shot Online Write marker @ 139
+    uint8_t write_value_var_out_4; // one-shot Online Write value @ 140
+    uint8_t restore_var_out_5; // per-variable Online Change restore marker @ 141
+    uint8_t force_var_out_5; // persistent Force marker @ 142
+    uint8_t force_value_var_out_5; // persistent Force value @ 143
+    uint8_t write_var_out_5; // one-shot Online Write marker @ 144
+    uint8_t write_value_var_out_5; // one-shot Online Write value @ 145
+    uint8_t restore_var_out_6; // per-variable Online Change restore marker @ 146
+    uint8_t force_var_out_6; // persistent Force marker @ 147
+    uint8_t force_value_var_out_6; // persistent Force value @ 148
+    uint8_t write_var_out_6; // one-shot Online Write marker @ 149
+    uint8_t write_value_var_out_6; // one-shot Online Write value @ 150
+    uint8_t restore_var_out_7; // per-variable Online Change restore marker @ 151
+    uint8_t force_var_out_7; // persistent Force marker @ 152
+    uint8_t _pad_force_var_out_7[1];
+    int16_t force_value_var_out_7; // persistent Force value @ 154
+    uint8_t write_var_out_7; // one-shot Online Write marker @ 156
+    uint8_t _pad_write_var_out_7[1];
+    int16_t write_value_var_out_7; // one-shot Online Write value @ 158
+    uint8_t restore_var_out_8; // per-variable Online Change restore marker @ 160
+    uint8_t force_var_out_8; // persistent Force marker @ 161
+    uint8_t _pad_force_var_out_8[2];
+    float force_value_var_out_8; // persistent Force value @ 164
+    uint8_t write_var_out_8; // one-shot Online Write marker @ 168
+    uint8_t _pad_write_var_out_8[3];
+    float write_value_var_out_8; // one-shot Online Write value @ 172
+    uint8_t restore_var_out_9; // per-variable Online Change restore marker @ 176
+    uint8_t force_var_out_9; // persistent Force marker @ 177
+    uint8_t _pad_force_var_out_9[2];
+    float force_value_var_out_9; // persistent Force value @ 180
+    uint8_t write_var_out_9; // one-shot Online Write marker @ 184
+    uint8_t _pad_write_var_out_9[3];
+    float write_value_var_out_9; // one-shot Online Write value @ 188
+    uint8_t restore_var_out_10; // per-variable Online Change restore marker @ 192
+    uint8_t force_var_out_10; // persistent Force marker @ 193
+    uint8_t force_value_var_out_10; // persistent Force value @ 194
+    uint8_t write_var_out_10; // one-shot Online Write marker @ 195
+    uint8_t write_value_var_out_10; // one-shot Online Write value @ 196
+    uint8_t restore_var_out_12; // per-variable Online Change restore marker @ 197
+    uint8_t force_var_out_12; // persistent Force marker @ 198
+    uint8_t force_value_var_out_12; // persistent Force value @ 199
+    uint8_t write_var_out_12; // one-shot Online Write marker @ 200
+    uint8_t write_value_var_out_12; // one-shot Online Write value @ 201
+    uint8_t restore_var_out_14; // per-variable Online Change restore marker @ 202
+    uint8_t force_var_out_14; // persistent Force marker @ 203
+    float force_value_var_out_14; // persistent Force value @ 204
+    uint8_t write_var_out_14; // one-shot Online Write marker @ 208
+    uint8_t _pad_write_var_out_14[3];
+    float write_value_var_out_14; // one-shot Online Write value @ 212
+    uint8_t restore_var_out_15; // per-variable Online Change restore marker @ 216
+    uint8_t force_var_out_15; // persistent Force marker @ 217
+    uint8_t _pad_force_var_out_15[2];
+    float force_value_var_out_15; // persistent Force value @ 220
+    uint8_t write_var_out_15; // one-shot Online Write marker @ 224
+    uint8_t _pad_write_var_out_15[3];
+    float write_value_var_out_15; // one-shot Online Write value @ 228
+    uint8_t restore_var_out_16; // per-variable Online Change restore marker @ 232
+    uint8_t force_var_out_16; // persistent Force marker @ 233
+    uint8_t force_value_var_out_16; // persistent Force value @ 234
+    uint8_t write_var_out_16; // one-shot Online Write marker @ 235
+    uint8_t write_value_var_out_16; // one-shot Online Write value @ 236
 } SharedMemoryLayout;
 #pragma pack(pop)
 
@@ -316,6 +386,168 @@ static void apply_state_from_shm(void) {
     }
 }
 
+/* Force is applied by the native PLC thread, not by an asynchronous JS write. */
+static void apply_force_from_shm(void) {
+    uint8_t force_value_var_out_0 = (uint8_t)0;
+    bool force_active_var_out_0 = false;
+    uint8_t force_value_var_out_1 = (uint8_t)0;
+    bool force_active_var_out_1 = false;
+    uint8_t force_value_var_out_2 = (uint8_t)0;
+    bool force_active_var_out_2 = false;
+    int16_t force_value_var_out_3 = (int16_t)0;
+    bool force_active_var_out_3 = false;
+    uint8_t force_value_var_out_4 = (uint8_t)0;
+    bool force_active_var_out_4 = false;
+    uint8_t force_value_var_out_5 = (uint8_t)0;
+    bool force_active_var_out_5 = false;
+    uint8_t force_value_var_out_6 = (uint8_t)0;
+    bool force_active_var_out_6 = false;
+    int16_t force_value_var_out_7 = (int16_t)0;
+    bool force_active_var_out_7 = false;
+    float force_value_var_out_8 = (float)0;
+    bool force_active_var_out_8 = false;
+    float force_value_var_out_9 = (float)0;
+    bool force_active_var_out_9 = false;
+    uint8_t force_value_var_out_10 = (uint8_t)0;
+    bool force_active_var_out_10 = false;
+    uint8_t force_value_var_out_12 = (uint8_t)0;
+    bool force_active_var_out_12 = false;
+    float force_value_var_out_14 = (float)0;
+    bool force_active_var_out_14 = false;
+    float force_value_var_out_15 = (float)0;
+    bool force_active_var_out_15 = false;
+    uint8_t force_value_var_out_16 = (uint8_t)0;
+    bool force_active_var_out_16 = false;
+    SHM_LOCK();
+    force_active_var_out_0 = shm->force_var_out_0 != 0;
+    if (force_active_var_out_0) force_value_var_out_0 = shm->force_value_var_out_0;
+    force_active_var_out_1 = shm->force_var_out_1 != 0;
+    if (force_active_var_out_1) force_value_var_out_1 = shm->force_value_var_out_1;
+    force_active_var_out_2 = shm->force_var_out_2 != 0;
+    if (force_active_var_out_2) force_value_var_out_2 = shm->force_value_var_out_2;
+    force_active_var_out_3 = shm->force_var_out_3 != 0;
+    if (force_active_var_out_3) force_value_var_out_3 = shm->force_value_var_out_3;
+    force_active_var_out_4 = shm->force_var_out_4 != 0;
+    if (force_active_var_out_4) force_value_var_out_4 = shm->force_value_var_out_4;
+    force_active_var_out_5 = shm->force_var_out_5 != 0;
+    if (force_active_var_out_5) force_value_var_out_5 = shm->force_value_var_out_5;
+    force_active_var_out_6 = shm->force_var_out_6 != 0;
+    if (force_active_var_out_6) force_value_var_out_6 = shm->force_value_var_out_6;
+    force_active_var_out_7 = shm->force_var_out_7 != 0;
+    if (force_active_var_out_7) force_value_var_out_7 = shm->force_value_var_out_7;
+    force_active_var_out_8 = shm->force_var_out_8 != 0;
+    if (force_active_var_out_8) force_value_var_out_8 = shm->force_value_var_out_8;
+    force_active_var_out_9 = shm->force_var_out_9 != 0;
+    if (force_active_var_out_9) force_value_var_out_9 = shm->force_value_var_out_9;
+    force_active_var_out_10 = shm->force_var_out_10 != 0;
+    if (force_active_var_out_10) force_value_var_out_10 = shm->force_value_var_out_10;
+    force_active_var_out_12 = shm->force_var_out_12 != 0;
+    if (force_active_var_out_12) force_value_var_out_12 = shm->force_value_var_out_12;
+    force_active_var_out_14 = shm->force_var_out_14 != 0;
+    if (force_active_var_out_14) force_value_var_out_14 = shm->force_value_var_out_14;
+    force_active_var_out_15 = shm->force_var_out_15 != 0;
+    if (force_active_var_out_15) force_value_var_out_15 = shm->force_value_var_out_15;
+    force_active_var_out_16 = shm->force_var_out_16 != 0;
+    if (force_active_var_out_16) force_value_var_out_16 = shm->force_value_var_out_16;
+    SHM_UNLOCK();
+    if (force_active_var_out_0) { __SET_VAR(STD_RESSOURCE__MAININST.,STARTBTN,,(force_value_var_out_0 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+    if (force_active_var_out_1) { __SET_VAR(STD_RESSOURCE__MAININST.,STOPBTN,,(force_value_var_out_1 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+    if (force_active_var_out_2) { __SET_VAR(STD_RESSOURCE__MAININST.,FAULT,,(force_value_var_out_2 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+    if (force_active_var_out_3) { __SET_VAR(STD_RESSOURCE__MAININST.,MODBUSHOLDING0,,force_value_var_out_3); }
+    if (force_active_var_out_4) { __SET_VAR(STD_RESSOURCE__MAININST.,MOTOR,,(force_value_var_out_4 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+    if (force_active_var_out_5) { __SET_VAR(STD_RESSOURCE__MAININST.,ALARM,,(force_value_var_out_5 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+    if (force_active_var_out_6) { __SET_VAR(STD_RESSOURCE__MAININST.,RUNNING,,(force_value_var_out_6 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+    if (force_active_var_out_7) { __SET_VAR(STD_RESSOURCE__MAININST.,CNT,,force_value_var_out_7); }
+    if (force_active_var_out_8) { __SET_VAR(STD_RESSOURCE__MAININST.,CNT1,,force_value_var_out_8); }
+    if (force_active_var_out_9) { __SET_VAR(STD_RESSOURCE__MAININST.,TEST1,,force_value_var_out_9); }
+    if (force_active_var_out_10) { __SET_VAR(STD_RESSOURCE__MAININST.,TIMER1.IN,,(force_value_var_out_10 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+    if (force_active_var_out_12) { __SET_VAR(STD_RESSOURCE__MAININST.,TIMER1.Q,,(force_value_var_out_12 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+    if (force_active_var_out_14) { __SET_VAR(STD_RESSOURCE__MAININST.,ADDER,,force_value_var_out_14); }
+    if (force_active_var_out_15) { __SET_VAR(STD_RESSOURCE__MAININST.,ADDER2,,force_value_var_out_15); }
+    if (force_active_var_out_16) { *(__GET_GLOBAL_GSTART1()) = (force_value_var_out_16 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)); }
+}
+
+/* Online Write is a one-shot command, consumed once before the next PLC scan. */
+static void apply_online_writes_from_shm(void) {
+    uint8_t write_value_var_out_0 = (uint8_t)0;
+    bool write_pending_var_out_0 = false;
+    uint8_t write_value_var_out_1 = (uint8_t)0;
+    bool write_pending_var_out_1 = false;
+    uint8_t write_value_var_out_2 = (uint8_t)0;
+    bool write_pending_var_out_2 = false;
+    int16_t write_value_var_out_3 = (int16_t)0;
+    bool write_pending_var_out_3 = false;
+    uint8_t write_value_var_out_4 = (uint8_t)0;
+    bool write_pending_var_out_4 = false;
+    uint8_t write_value_var_out_5 = (uint8_t)0;
+    bool write_pending_var_out_5 = false;
+    uint8_t write_value_var_out_6 = (uint8_t)0;
+    bool write_pending_var_out_6 = false;
+    int16_t write_value_var_out_7 = (int16_t)0;
+    bool write_pending_var_out_7 = false;
+    float write_value_var_out_8 = (float)0;
+    bool write_pending_var_out_8 = false;
+    float write_value_var_out_9 = (float)0;
+    bool write_pending_var_out_9 = false;
+    uint8_t write_value_var_out_10 = (uint8_t)0;
+    bool write_pending_var_out_10 = false;
+    uint8_t write_value_var_out_12 = (uint8_t)0;
+    bool write_pending_var_out_12 = false;
+    float write_value_var_out_14 = (float)0;
+    bool write_pending_var_out_14 = false;
+    float write_value_var_out_15 = (float)0;
+    bool write_pending_var_out_15 = false;
+    uint8_t write_value_var_out_16 = (uint8_t)0;
+    bool write_pending_var_out_16 = false;
+    SHM_LOCK();
+    write_pending_var_out_0 = shm->write_var_out_0 != 0;
+    if (write_pending_var_out_0) { write_value_var_out_0 = shm->write_value_var_out_0; shm->write_var_out_0 = 0; }
+    write_pending_var_out_1 = shm->write_var_out_1 != 0;
+    if (write_pending_var_out_1) { write_value_var_out_1 = shm->write_value_var_out_1; shm->write_var_out_1 = 0; }
+    write_pending_var_out_2 = shm->write_var_out_2 != 0;
+    if (write_pending_var_out_2) { write_value_var_out_2 = shm->write_value_var_out_2; shm->write_var_out_2 = 0; }
+    write_pending_var_out_3 = shm->write_var_out_3 != 0;
+    if (write_pending_var_out_3) { write_value_var_out_3 = shm->write_value_var_out_3; shm->write_var_out_3 = 0; }
+    write_pending_var_out_4 = shm->write_var_out_4 != 0;
+    if (write_pending_var_out_4) { write_value_var_out_4 = shm->write_value_var_out_4; shm->write_var_out_4 = 0; }
+    write_pending_var_out_5 = shm->write_var_out_5 != 0;
+    if (write_pending_var_out_5) { write_value_var_out_5 = shm->write_value_var_out_5; shm->write_var_out_5 = 0; }
+    write_pending_var_out_6 = shm->write_var_out_6 != 0;
+    if (write_pending_var_out_6) { write_value_var_out_6 = shm->write_value_var_out_6; shm->write_var_out_6 = 0; }
+    write_pending_var_out_7 = shm->write_var_out_7 != 0;
+    if (write_pending_var_out_7) { write_value_var_out_7 = shm->write_value_var_out_7; shm->write_var_out_7 = 0; }
+    write_pending_var_out_8 = shm->write_var_out_8 != 0;
+    if (write_pending_var_out_8) { write_value_var_out_8 = shm->write_value_var_out_8; shm->write_var_out_8 = 0; }
+    write_pending_var_out_9 = shm->write_var_out_9 != 0;
+    if (write_pending_var_out_9) { write_value_var_out_9 = shm->write_value_var_out_9; shm->write_var_out_9 = 0; }
+    write_pending_var_out_10 = shm->write_var_out_10 != 0;
+    if (write_pending_var_out_10) { write_value_var_out_10 = shm->write_value_var_out_10; shm->write_var_out_10 = 0; }
+    write_pending_var_out_12 = shm->write_var_out_12 != 0;
+    if (write_pending_var_out_12) { write_value_var_out_12 = shm->write_value_var_out_12; shm->write_var_out_12 = 0; }
+    write_pending_var_out_14 = shm->write_var_out_14 != 0;
+    if (write_pending_var_out_14) { write_value_var_out_14 = shm->write_value_var_out_14; shm->write_var_out_14 = 0; }
+    write_pending_var_out_15 = shm->write_var_out_15 != 0;
+    if (write_pending_var_out_15) { write_value_var_out_15 = shm->write_value_var_out_15; shm->write_var_out_15 = 0; }
+    write_pending_var_out_16 = shm->write_var_out_16 != 0;
+    if (write_pending_var_out_16) { write_value_var_out_16 = shm->write_value_var_out_16; shm->write_var_out_16 = 0; }
+    SHM_UNLOCK();
+    if (write_pending_var_out_0) { __SET_VAR(STD_RESSOURCE__MAININST.,STARTBTN,,(write_value_var_out_0 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+    if (write_pending_var_out_1) { __SET_VAR(STD_RESSOURCE__MAININST.,STOPBTN,,(write_value_var_out_1 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+    if (write_pending_var_out_2) { __SET_VAR(STD_RESSOURCE__MAININST.,FAULT,,(write_value_var_out_2 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+    if (write_pending_var_out_3) { __SET_VAR(STD_RESSOURCE__MAININST.,MODBUSHOLDING0,,write_value_var_out_3); }
+    if (write_pending_var_out_4) { __SET_VAR(STD_RESSOURCE__MAININST.,MOTOR,,(write_value_var_out_4 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+    if (write_pending_var_out_5) { __SET_VAR(STD_RESSOURCE__MAININST.,ALARM,,(write_value_var_out_5 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+    if (write_pending_var_out_6) { __SET_VAR(STD_RESSOURCE__MAININST.,RUNNING,,(write_value_var_out_6 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+    if (write_pending_var_out_7) { __SET_VAR(STD_RESSOURCE__MAININST.,CNT,,write_value_var_out_7); }
+    if (write_pending_var_out_8) { __SET_VAR(STD_RESSOURCE__MAININST.,CNT1,,write_value_var_out_8); }
+    if (write_pending_var_out_9) { __SET_VAR(STD_RESSOURCE__MAININST.,TEST1,,write_value_var_out_9); }
+    if (write_pending_var_out_10) { __SET_VAR(STD_RESSOURCE__MAININST.,TIMER1.IN,,(write_value_var_out_10 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+    if (write_pending_var_out_12) { __SET_VAR(STD_RESSOURCE__MAININST.,TIMER1.Q,,(write_value_var_out_12 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+    if (write_pending_var_out_14) { __SET_VAR(STD_RESSOURCE__MAININST.,ADDER,,write_value_var_out_14); }
+    if (write_pending_var_out_15) { __SET_VAR(STD_RESSOURCE__MAININST.,ADDER2,,write_value_var_out_15); }
+    if (write_pending_var_out_16) { *(__GET_GLOBAL_GSTART1()) = (write_value_var_out_16 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)); }
+}
+
 static void run_plc_cycle_loop(void) {
     uint64_t cycle_ns = (common_ticktime__ > 0) ? common_ticktime__ : 10000000ULL;
     SHM_LOCK();
@@ -363,6 +595,8 @@ static void run_plc_cycle_loop(void) {
 
         // 1. Читаем входы и восстановленные RETAIN-значения из SharedArrayBuffer
         apply_inputs_from_shm(&last_in_seq);
+        apply_online_writes_from_shm();
+        apply_force_from_shm();
 
         // 2. Обновляем системное время МЭК
         __CURRENT_TIME.tv_sec  = (long)(scan_start_ns / 1000000000ULL);
@@ -370,6 +604,10 @@ static void run_plc_cycle_loop(void) {
 
         // 3. Выполняем скан ПЛК
         config_run__(current_tick++);
+        // Reassert after logic: a normal assignment cannot leave the variable
+        // changed at the end of the scan. Reads after an assignment within this
+        // same scan are not intercepted (see README semantics/limitations).
+        apply_force_from_shm();
 
         // 4. Выгружаем выходы и актуальные значения RETAIN-переменных
         write_outputs_to_shm();
@@ -436,6 +674,8 @@ EXPORT void plc_init_only(void* shared_buffer_ptr) {
     uint32_t dummy_seq = 0;
     apply_inputs_from_shm(&dummy_seq);
     apply_state_from_shm();
+    apply_online_writes_from_shm();
+    apply_force_from_shm();
     write_outputs_to_shm();
 }
 

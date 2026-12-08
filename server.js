@@ -216,14 +216,15 @@ const engine = new SoftPlcEngine({
 engine.forcedVars = new Map();
 
 function applyForcedVarsToBridge() {
-    if (!engine.isRunning || !engine.bridge || typeof engine.bridge.writeInputs !== 'function') return;
-    if (!engine.forcedVars || engine.forcedVars.size === 0) return;
-
-    const payload = {};
-    for (const [key, val] of engine.forcedVars.entries()) {
-        payload[key] = val;
+    if (!engine.isRunning || !engine.bridge || typeof engine.bridge.setForce !== 'function') return;
+    for (const [key, val] of (engine.forcedVars || new Map()).entries()) {
+        try {
+            engine.bridge.setForce(key, val, true);
+        } catch (err) {
+            // The new program version may no longer expose this variable.
+            console.warn(`[Force] Не удалось восстановить Force для ${key}: ${err.message}`);
+        }
     }
-    engine.bridge.writeInputs(payload);
 }
 
 const modbus = new ModbusFieldBus(engine, { port: 5020 });
@@ -575,13 +576,31 @@ END_${upperType}
             const key = String(name || '').trim().toUpperCase();
             if (!key) return sendJson(res, 400, { ok: false, error: 'Не указано имя переменной' });
 
-            if (enabled) {
-                engine.forcedVars.set(key, value);
-                applyForcedVarsToBridge();
-            } else {
-                engine.forcedVars.delete(key);
+            try {
+                if (enabled) {
+                    if (!engine.isRunning) throw new Error('PLC не запущен');
+                    engine.setForce(key, value, true);
+                    engine.forcedVars.set(key, value);
+                } else {
+                    if (engine.isRunning && engine.bridge) engine.setForce(key, 0, false);
+                    engine.forcedVars.delete(key);
+                }
+                return sendJson(res, 200, { ok: true });
+            } catch (err) {
+                return sendJson(res, 400, { ok: false, error: err.message });
             }
-            return sendJson(res, 200, { ok: true });
+        }
+
+        if (req.method === 'POST' && url.pathname === '/api/write') {
+            const { name, value } = await readJson(req);
+            const key = String(name || '').trim();
+            if (!key) return sendJson(res, 400, { ok: false, error: 'Не указано имя переменной' });
+            try {
+                const result = engine.writeVariable(key, value);
+                return sendJson(res, 200, { ok: true, result });
+            } catch (err) {
+                return sendJson(res, 400, { ok: false, error: err.message });
+            }
         }
 
         if (req.method === 'POST' && url.pathname === '/api/plant') {

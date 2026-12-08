@@ -299,12 +299,35 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         field.restoreFlagField = `restore_${field.cField}`;
         structFields.push(`    uint8_t ${field.restoreFlagField}; // per-variable Online Change restore marker @ ${offset}`);
         offset += 1;
+
+        field.forceFlagOffset = offset;
+        field.forceFlagField = `force_${field.cField}`;
+        structFields.push(`    uint8_t ${field.forceFlagField}; // persistent Force marker @ ${offset}`);
+        offset += 1;
+        const forcePad = (field.align - (offset % field.align)) % field.align;
+        if (forcePad) { structFields.push(`    uint8_t _pad_force_${field.cField}[${forcePad}];`); offset += forcePad; }
+        field.forceValueOffset = offset;
+        field.forceValueField = `force_value_${field.cField}`;
+        structFields.push(`    ${field.cType} ${field.forceValueField}; // persistent Force value @ ${offset}`);
+        offset += field.size;
+
+        field.writeFlagOffset = offset;
+        field.writeFlagField = `write_${field.cField}`;
+        structFields.push(`    uint8_t ${field.writeFlagField}; // one-shot Online Write marker @ ${offset}`);
+        offset += 1;
+        const writePad = (field.align - (offset % field.align)) % field.align;
+        if (writePad) { structFields.push(`    uint8_t _pad_write_${field.cField}[${writePad}];`); offset += writePad; }
+        field.writeValueOffset = offset;
+        field.writeValueField = `write_value_${field.cField}`;
+        structFields.push(`    ${field.cType} ${field.writeValueField}; // one-shot Online Write value @ ${offset}`);
+        offset += field.size;
     }
 
     const totalSize = Math.ceil(Math.max(offset, 64) / 64) * 64;
     const signature = JSON.stringify({
         inputs: inputs.map(i => [i.name, i.iecType, i.offset]),
-        outputs: outputs.map(o => [o.name, o.iecType, o.offset, o.restoreFlagOffset ?? null])
+        outputs: outputs.map(o => [o.name, o.fullPath, o.iecType, o.offset, o.restoreFlagOffset ?? null,
+            o.forceFlagOffset ?? null, o.forceValueOffset ?? null, o.writeFlagOffset ?? null, o.writeValueOffset ?? null])
     });
 
     return {
@@ -401,6 +424,31 @@ function generateCRuntime(meta, outputCPath, options = {}) {
             return `        if (restore_${f.cField}) { ${assignment} }`;
         })
         .join('\n');
+
+    const commandableOutputs = migratableOutputs;
+    const forceTempDecls = commandableOutputs.map(f =>
+        `    ${f.cType} force_value_${f.cField} = (${f.cType})0;\n    bool force_active_${f.cField} = false;`
+    ).join('\n');
+    const writeTempDecls = commandableOutputs.map(f =>
+        `    ${f.cType} write_value_${f.cField} = (${f.cType})0;\n    bool write_pending_${f.cField} = false;`
+    ).join('\n');
+    const forceReadCode = commandableOutputs.map(f =>
+        `    force_active_${f.cField} = shm->${f.forceFlagField} != 0;\n    if (force_active_${f.cField}) force_value_${f.cField} = shm->${f.forceValueField};`
+    ).join('\n');
+    const writeReadCode = commandableOutputs.map(f =>
+        `    write_pending_${f.cField} = shm->${f.writeFlagField} != 0;\n    if (write_pending_${f.cField}) { write_value_${f.cField} = shm->${f.writeValueField}; shm->${f.writeFlagField} = 0; }`
+    ).join('\n');
+    const commandAssignments = (mode) => commandableOutputs.map(f => {
+        const { instVar, fieldPath } = splitInstanceAndField(f.fullPath || f.cExpr);
+        const prefix = instVar ? `${instVar}.` : '';
+        const value = mode === 'force' ? `force_value_${f.cField}` : `write_value_${f.cField}`;
+        const active = mode === 'force' ? `force_active_${f.cField}` : `write_pending_${f.cField}`;
+        const valExpr = f.isBool ? `(${value} ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))` : value;
+        const assignment = f.accessKind === 'global'
+            ? `*(__GET_GLOBAL_${f.globalName}()) = ${valExpr};`
+            : `__SET_VAR(${prefix},${fieldPath},,${valExpr});`;
+        return `    if (${active}) { ${assignment} }`;
+    }).join('\n');
 
     const cCode = `/* Автоматически сгенерировано SoftPLC Codegen v1.4 (MatIEC __GET_VAR/__SET_VAR + RETAIN + Diagnostics) */
     #if !defined(_WIN32) && !defined(__APPLE__)
@@ -563,6 +611,24 @@ ${applyStateCode}
     }
 }
 
+/* Force is applied by the native PLC thread, not by an asynchronous JS write. */
+static void apply_force_from_shm(void) {
+${forceTempDecls}
+    SHM_LOCK();
+${forceReadCode}
+    SHM_UNLOCK();
+${commandAssignments('force')}
+}
+
+/* Online Write is a one-shot command, consumed once before the next PLC scan. */
+static void apply_online_writes_from_shm(void) {
+${writeTempDecls}
+    SHM_LOCK();
+${writeReadCode}
+    SHM_UNLOCK();
+${commandAssignments('write')}
+}
+
 static void run_plc_cycle_loop(void) {
     uint64_t cycle_ns = (common_ticktime__ > 0) ? common_ticktime__ : 10000000ULL;
     SHM_LOCK();
@@ -610,6 +676,8 @@ static void run_plc_cycle_loop(void) {
 
         // 1. Читаем входы и восстановленные RETAIN-значения из SharedArrayBuffer
         apply_inputs_from_shm(&last_in_seq);
+        apply_online_writes_from_shm();
+        apply_force_from_shm();
 
         // 2. Обновляем системное время МЭК
         __CURRENT_TIME.tv_sec  = (long)(scan_start_ns / 1000000000ULL);
@@ -617,6 +685,10 @@ static void run_plc_cycle_loop(void) {
 
         // 3. Выполняем скан ПЛК
         config_run__(current_tick++);
+        // Reassert after logic: a normal assignment cannot leave the variable
+        // changed at the end of the scan. Reads after an assignment within this
+        // same scan are not intercepted (see README semantics/limitations).
+        apply_force_from_shm();
 
         // 4. Выгружаем выходы и актуальные значения RETAIN-переменных
         write_outputs_to_shm();
@@ -683,6 +755,8 @@ EXPORT void plc_init_only(void* shared_buffer_ptr) {
     uint32_t dummy_seq = 0;
     apply_inputs_from_shm(&dummy_seq);
     apply_state_from_shm();
+    apply_online_writes_from_shm();
+    apply_force_from_shm();
     write_outputs_to_shm();
 }
 
@@ -825,6 +899,18 @@ function createMemoryBridge(meta, fns, existingSab = null) {
     }
     const sharedBuf = Buffer.from(sab);
     const dataView = new DataView(sab);
+    const commandable = (meta.outputs || []).filter(f => !f.isTime);
+    const byName = new Map();
+    for (const field of commandable) {
+        for (const key of [field.name, field.fullPath, field.rawName]) {
+            if (key) byName.set(String(key).toUpperCase(), field);
+        }
+    }
+    function resolveCommandField(name) {
+        const field = byName.get(String(name || '').trim().toUpperCase());
+        if (!field) throw new Error(`Переменная не найдена или не поддерживается для записи: ${name}`);
+        return field;
+    }
 
     function withLock(callback) {
         fns.plc_shm_lock();
@@ -865,6 +951,28 @@ function createMemoryBridge(meta, fns, existingSab = null) {
                 // Even sequence values denote a completed input snapshot.
                 const seq = dataView.getUint32(4, true);
                 dataView.setUint32(4, (seq + 2) >>> 0, true);
+            });
+        },
+
+        setForce(name, value, enabled = true) {
+            const field = resolveCommandField(name);
+            return withLock(() => {
+                if (enabled) {
+                    dataView[field.write](field.forceValueOffset, coerceValue(field, value), true);
+                    dataView.setUint8(field.forceFlagOffset, 1);
+                } else {
+                    dataView.setUint8(field.forceFlagOffset, 0);
+                }
+                return { name: field.name, fullPath: field.fullPath, forced: !!enabled };
+            });
+        },
+
+        writeVariable(name, value) {
+            const field = resolveCommandField(name);
+            return withLock(() => {
+                dataView[field.write](field.writeValueOffset, coerceValue(field, value), true);
+                dataView.setUint8(field.writeFlagOffset, 1);
+                return { name: field.name, fullPath: field.fullPath, queued: true };
             });
         },
 

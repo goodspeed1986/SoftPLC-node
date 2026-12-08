@@ -454,6 +454,16 @@ class SoftPlcEngine {
         if (this.bridge) this.bridge.writeInputs(obj);
     }
 
+    setForce(name, value, enabled = true) {
+        if (!this.bridge) throw new Error('PLC не запущен');
+        return this.bridge.setForce(name, value, enabled);
+    }
+
+    writeVariable(name, value) {
+        if (!this.bridge) throw new Error('PLC не запущен');
+        return this.bridge.writeVariable(name, value);
+    }
+
     readOutputs() {
         return this.bridge ? this.bridge.readOutputs() : {};
     }
