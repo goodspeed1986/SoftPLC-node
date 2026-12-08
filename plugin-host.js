@@ -26,6 +26,7 @@ class PluginHost extends EventEmitter {
         if (!Array.isArray(config.channels)) config.channels = [];
         if (!Array.isArray(config.mappings)) config.mappings = [];
         config.params = config.params && typeof config.params === 'object' ? config.params : {};
+        this.config = config;
         return config;
     }
 

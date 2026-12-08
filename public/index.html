@@ -73,6 +73,17 @@
     .rt-meta div { display: flex; justify-content: space-between; }
     .rt-meta b { color: var(--text); }
     .hint { font-size: 10.5px; color: var(--muted); line-height: 1.35; }
+
+    .io-map-row { display:grid; grid-template-columns: 1fr 1.4fr 66px 54px 54px 86px 22px 24px; gap:4px; align-items:center; margin:6px 0; }
+    .io-map-row select, .io-map-row input { min-width:0; width:100%; font-size:10px; padding:4px 3px; }
+    .io-map-row .io-enabled { width:auto; justify-self:center; }
+    .io-map-head { display:grid; grid-template-columns: 1fr 1.4fr 66px 54px 54px 86px 22px 24px; gap:4px; color:var(--muted); font-size:9px; }
+    .io-status { font:10px monospace; color:var(--muted); line-height:1.5; margin-top:7px; white-space:pre-wrap; }
+    .io-good { color:var(--green); } .io-bad { color:var(--red); } .io-unknown { color:var(--amber); }
+    .io-actions { display:flex; gap:5px; margin-top:8px; }
+    .io-actions button { flex:1; }
+    .io-sub { color:var(--muted); font-size:9px; line-height:1.4; margin-top:5px; }
+    @media (max-width: 1200px) { .main { grid-template-columns: 200px 1fr 1fr 235px; } .io-map-row,.io-map-head { grid-template-columns: 1fr 1fr 58px 48px 48px 75px 20px 22px; } }
   </style>
 </head>
 <body>
@@ -239,6 +250,26 @@
             <button style="width:100%;" onclick="sysAction('resetMaxScan')">Сбросить пик Max Scan</button>
           </div>
         </div>
+
+        <div class="card" id="io-mapping-card">
+          <h4>I/O Mapping · Plugin Host ↔ IEC GVL</h4>
+          <div class="rt-meta">
+            <div><span>Modbus plugin:</span><b id="io-plugin-state">неизвестно</b></div>
+            <div><span>Привязок:</span><b id="io-mapping-count">0</b></div>
+            <div><span>Активных:</span><b id="io-mapping-active">0</b></div>
+          </div>
+          <div class="io-map-head" style="margin-top:10px;">
+            <span>Канал</span><span>IEC переменная</span><span>Dir</span><span>Scale</span><span>Offset</span><span>Bad quality</span><span>On</span>
+          </div>
+          <div id="io-mapping-rows"><div class="hint">Загрузка конфигурации...</div></div>
+          <div class="io-actions">
+            <button class="info" onclick="addIoMapping()">+ Привязка</button>
+            <button onclick="refreshIoMappings()">↻ Обновить</button>
+            <button class="primary" onclick="saveIoMappings()">Сохранить</button>
+          </div>
+          <div class="io-sub">Scale/Offset: IEC = канал × scale + offset. HOLD сохраняет последнее значение; SAFE_VALUE подставляет safeValue; DISABLE_UPDATE прекращает обновление до восстановления качества.</div>
+          <div id="io-mapping-status" class="io-status">Статус привязок не загружен.</div>
+        </div>
       </div>
     </section>
   </div>
@@ -249,6 +280,103 @@
     let files = [];
     let currentFile = null;
     let structure = { programs: [], functionBlocks: [], functions: [], tasks: [] };
+
+    let ioMappingData = { mappings: [], channels: [], variables: [], status: [] };
+    const ioEsc = value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+
+    async function refreshIoMappings() {
+      const box = document.getElementById('io-mapping-rows');
+      try {
+        const res = await fetch('/api/io-mappings');
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        ioMappingData = { mappings: data.mappings || [], channels: data.channels || [], variables: data.variables || [], status: data.status || [] };
+        renderIoMappings();
+      } catch (err) {
+        box.innerHTML = `<div class="hint io-bad">Не удалось загрузить I/O Mapping: ${ioEsc(err.message)}</div>`;
+      }
+    }
+
+    function renderIoMappings() {
+      const { mappings, channels, variables, status } = ioMappingData;
+      const channelOptions = channels.map(c => `<option value="${ioEsc(c.id)}">${ioEsc(c.id)} · ${ioEsc(c.title || c.chan || c.id)}</option>`).join('');
+      const variableOptions = variables.map(v => {
+        const path = v.fullPath || v.name || v.rawName;
+        const label = `${path} · ${v.iecType || '?'} · ${v.direction || 'internal'}`;
+        return `<option value="${ioEsc(path)}">${ioEsc(label)}</option>`;
+      }).join('');
+      document.getElementById('io-mapping-count').textContent = mappings.length;
+      document.getElementById('io-mapping-active').textContent = mappings.filter(m => m.enabled !== false).length;
+      document.getElementById('io-mapping-rows').innerHTML = mappings.length ? mappings.map((m, i) => `
+        <div class="io-map-row" data-io-index="${i}">
+          <select class="io-channel" title="Modbus channel">${channelOptions}</select>
+          <select class="io-variable" title="IEC full path">${variableOptions || '<option value="">Нет IEC-переменных — выполните Compile</option>'}</select>
+          <select class="io-direction" title="Направление"><option value="input">IN</option><option value="output">OUT</option></select>
+          <input class="io-scale" type="number" step="any" title="Scale" value="${ioEsc(m.transform?.scale ?? m.scale ?? 1)}">
+          <input class="io-offset" type="number" step="any" title="Offset" value="${ioEsc(m.transform?.offset ?? m.offset ?? 0)}">
+          <select class="io-onbad" title="Bad quality policy"><option value="HOLD">HOLD</option><option value="SAFE_VALUE">SAFE</option><option value="DISABLE_UPDATE">DISABLE</option></select>
+          <input class="io-enabled" type="checkbox" title="Enabled" ${m.enabled === false ? '' : 'checked'}>
+          <button class="danger io-remove" title="Удалить привязку" onclick="removeIoMapping(${i})">×</button>
+        </div>`).join('') : '<div class="hint">Нет привязок. Нажмите «+ Привязка».</div>';
+      mappings.forEach((m, i) => {
+        const row = document.querySelector(`[data-io-index="${i}"]`);
+        if (!row) return;
+        row.querySelector('.io-channel').value = String(m.channelId ?? '');
+        row.querySelector('.io-variable').value = m.variable || '';
+        row.querySelector('.io-direction').value = String(m.direction || 'input').toLowerCase();
+        row.querySelector('.io-onbad').value = String(m.quality?.onBad || 'HOLD').toUpperCase();
+      });
+      renderIoMappingStatus();
+    }
+
+    function renderIoMappingStatus() {
+      const status = ioMappingData.status || [];
+      const statusLines = status.map(st => {
+        const cls = st.quality === 'GOOD' && st.resolved ? 'io-good' : (!st.resolved || st.quality === 'BAD' || st.error ? 'io-bad' : 'io-unknown');
+        const age = st.ageMs == null ? '—' : `${st.ageMs} ms`;
+        return `<div class="${cls}">${ioEsc(String(st.direction || '').toUpperCase())} ${ioEsc(st.variable)} · ${ioEsc(st.quality || 'UNKNOWN')} · ${age}${st.error ? ` · ${ioEsc(st.error)}` : ''}</div>`;
+      }).join('');
+      document.getElementById('io-mapping-status').innerHTML = statusLines || 'Нет диагностических данных.';
+    }
+
+    function addIoMapping() {
+      const channel = ioMappingData.channels[0];
+      const variable = ioMappingData.variables.find(v => String(v.direction).toLowerCase() === 'input') || ioMappingData.variables[0];
+      ioMappingData.mappings.push({ channelId: channel ? String(channel.id) : '', variable: variable ? (variable.fullPath || variable.name) : '', direction: 'input', scale: 1, offset: 0, quality: { timeoutMs: 2000, onBad: 'HOLD', safeValue: 0 }, enabled: true });
+      renderIoMappings();
+    }
+
+    function removeIoMapping(index) {
+      ioMappingData.mappings.splice(index, 1);
+      renderIoMappings();
+    }
+
+    async function saveIoMappings() {
+      const rows = [...document.querySelectorAll('#io-mapping-rows [data-io-index]')];
+      const mappings = rows.map(row => {
+        const old = ioMappingData.mappings[Number(row.dataset.ioIndex)] || {};
+        return {
+          ...old,
+          channelId: row.querySelector('.io-channel').value,
+          variable: row.querySelector('.io-variable').value,
+          direction: row.querySelector('.io-direction').value,
+          scale: Number(row.querySelector('.io-scale').value),
+          offset: Number(row.querySelector('.io-offset').value),
+          quality: { ...(old.quality || {}), timeoutMs: Number(old.quality?.timeoutMs) || 2000, onBad: row.querySelector('.io-onbad').value, safeValue: old.quality?.safeValue ?? 0 },
+          enabled: row.querySelector('.io-enabled').checked
+        };
+      });
+      if (mappings.some(m => !m.channelId || !m.variable || !Number.isFinite(m.scale) || !Number.isFinite(m.offset))) return alert('Проверьте канал, IEC-переменную, Scale и Offset.');
+      try {
+        const res = await fetch('/api/io-mappings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mappings }) });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        ioMappingData.mappings = mappings;
+        ioMappingData.status = data.status || [];
+        renderIoMappings();
+        logMsg('I/O Mapping сохранён в plugins/modbus/config.json', '#22c55e');
+      } catch (err) { alert(`Ошибка сохранения I/O Mapping: ${err.message}`); }
+    }
 
     function logMsg(text, color = '#94a3b8') {
       const el = document.getElementById('console');
@@ -270,6 +398,7 @@
       const sel = document.getElementById('project-select');
       sel.innerHTML = projects.map(p => `<option value="${p}" ${p === activeProject ? 'selected' : ''}>${p}</option>`).join('');
       await loadFiles();
+      await refreshIoMappings();
     }
 
     async function createProject() {
@@ -535,6 +664,7 @@
       const data = await res.json();
       if (data.ok) {
         await loadFiles();
+        await refreshIoMappings();
         logMsg('[OK] ' + data.log, '#22c55e');
       } else {
         logMsg('[ОШИБКА КОМПИЛЯЦИИ]\n' + data.error, '#ef4444');
@@ -563,6 +693,24 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, value: nextVal, enabled: true })
       });
+    }
+
+    async function writeVar(name, type, currentVal) {
+      let nextVal;
+      if (type === 'BOOL') {
+        nextVal = !currentVal;
+      } else {
+        const input = prompt(`Новое значение для ${name} (${type}):`, currentVal);
+        if (input === null) return;
+        nextVal = Number(input);
+        if (!Number.isFinite(nextVal)) { alert('Введите корректное число'); return; }
+      }
+      const res = await fetch('/api/write', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, value: nextVal })
+      });
+      const data = await res.json();
+      if (!data.ok) alert(data.error || 'Online Write failed');
     }
 
     async function runtimeAction(action) {
@@ -630,9 +778,11 @@
 
     const ws = new WebSocket(`ws://${location.host}`);
     ws.onmessage = (ev) => {
-      const { isRunning, isPaused, telemetry, variables } = JSON.parse(ev.data);
+      const { isRunning, isPaused, telemetry, variables, plugin, ioMappings } = JSON.parse(ev.data);
 
       updateRuntimeControls(Boolean(isRunning), Boolean(isPaused));
+      if (plugin) document.getElementById('io-plugin-state').textContent = plugin.state || 'unknown';
+      if (Array.isArray(ioMappings)) { ioMappingData.status = ioMappings; renderIoMappingStatus(); }
 
       if (telemetry) {
         document.getElementById('t-seq').textContent = telemetry.tickSeq;
@@ -663,9 +813,12 @@
             <td>${v.iecType}</td>
             <td>${valHtml}</td>
             <td>
+              ${v.iecType !== 'TIME' ? `
               <button class="${v.forced ? 'warn' : ''}" onclick="forceVar('${v.name}','${v.iecType}',${JSON.stringify(v.value)},${v.forced})">
                 ${v.forced ? 'UNFORCE' : 'FORCE'}
               </button>
+              <button onclick="writeVar('${v.name}','${v.iecType}',${JSON.stringify(v.value)})">WRITE</button>
+              ` : '<span class="muted">READ ONLY</span>'}
             </td>
           </tr>`;
         }).join('');

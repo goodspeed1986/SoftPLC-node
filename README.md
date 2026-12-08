@@ -246,3 +246,67 @@ TIME и прочие read-only/неподдерживаемые поля не п
 ### История изменений
 
 - **2026-12-08 — Native Force / Online Write:** добавлены отдельные force/write slots на каждую скалярную переменную, применение команд в native scan thread, API `/api/force` и `/api/write`, кнопка WRITE в Live Debugger. Force повторно устанавливается после выполнения логики; assignment-level suppression не заявляется.
+
+
+## I/O Mapping: привязка IEC-переменных к каналам оборудования
+
+Поток данных отделён от PLC scan thread:
+
+1. `PluginHost` принимает сообщения драйвера в отдельном Node.js child process.
+2. `IoManager` проверяет mapping, тип, направление и качество, применяет transform.
+3. Все входы одного пакета драйвера записываются одним вызовом `engine.writeInputs()` в SharedArrayBuffer.
+4. Native runtime забирает согласованный snapshot на границе scan через `apply_inputs_from_shm()`.
+5. После scan `IoManager` публикует изменившиеся выходы через IPC обратно в Plugin Host.
+
+Сетевые запросы, ожидания и Modbus I/O не выполняются внутри native PLC scan thread.
+
+### Формат mapping
+
+Сохраняется обратная совместимость с прежними полями `channelId`, `variable`, `direction`, `scale`, `offset`:
+
+```json
+{
+  "channelId": "1",
+  "variable": "STD_CONF.G_TEMPERATURE",
+  "direction": "input",
+  "scale": 1,
+  "offset": 0,
+  "enabled": true,
+  "quality": {
+    "timeoutMs": 2000,
+    "onBad": "HOLD",
+    "safeValue": 0,
+    "strict": false
+  }
+}
+```
+
+`variable` может быть полным IEC-путём из `variableRegistry` или коротким именем, если оно однозначно. При неоднозначном коротком имени mapping не активируется — используйте `fullPath`.
+
+`direction` должен совпадать с направлением IEC-декларации:
+- `input` — физический канал → IEC-переменная;
+- `output` — IEC-переменная → физический канал.
+
+GVL-переменные с `%I` экспортируются как входы. Для них SharedMemory содержит отдельный input slot, а native C-код записывает значение через `__GET_GLOBAL_<NAME>()`. `%Q` globals остаются выходами. Это не смешивает input snapshot и output telemetry.
+
+### Качество и таймаут
+
+`quality.onBad` для входов:
+- `HOLD` — оставить последнее принятое значение;
+- `SAFE_VALUE` — один раз записать `quality.safeValue` при переходе в плохое/устаревшее состояние;
+- `DISABLE_UPDATE` — не обновлять значение до восстановления качества.
+
+`quality.timeoutMs` ограничивает возраст последнего хорошего значения. Таймаут проверяется в JS-контексте вне native scan. При плохом качестве выходной mapping блокирует отправку команды; выход не заменяется нулём.
+
+Семантика `chstatus` зависит от конкретного драйвера. Boolean и текстовые статусы `GOOD/OK/VALID` и `BAD/ERROR/OFFLINE` распознаются напрямую. Числовые статусы намеренно не интерпретируются без конфигурации `quality.goodValues` / `quality.badValues`; `quality.strict: true` запрещает принимать неизвестный статус как хороший. Для legacy mapping без строгого режима неизвестный статус сохраняет прежнюю совместимость.
+
+### API для редактора
+
+- `GET /api/io-mappings` — mappings, их runtime status, доступные IEC variables и Modbus channels.
+- `POST /api/io-mappings` с телом `{ "mappings": [...] }` — сохранить mapping в `plugins/modbus/config.json` и применить его без перезапуска PLC.
+
+`GET`/`POST` возвращают runtime-поля `resolved`, `quality`, `ageMs` и `error` в `status`. После компиляции или Online Change registry перечитывается автоматически при следующем обмене I/O.
+
+### Текущая конфигурация из поставки
+
+`plugins/modbus/config.json` сохранён с `enabled: false`, как в исходном конфиге. Поэтому Modbus child process не стартует до явного включения. Пример mapping с `IN_ModbusHolding0` оставлен в старом формате; он разрешится только если такая IEC input-переменная присутствует в текущем проекте и её имя уникально.

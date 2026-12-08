@@ -1,30 +1,18 @@
 {
   "name": "softplc-runtime",
   "version": "1.7.0",
-  "description": "Industrial IEC 61131-3 SoftPLC Runtime for Node.js \u2014 Web-IDE, Online Change, Live Debugger, Modbus TCP",
+  "description": "Industrial IEC 61131-3 SoftPLC Runtime for Node.js — Web-IDE, Online Change, Force, Online Write and I/O Mapping",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "build:toolchain": "bash scripts/build_toolchain.sh",
     "build:toolchain:linux-x64": "bash scripts/build_toolchain.sh linux-x64",
     "build:toolchain:docker": "docker build -t softplc-builder -f scripts/Dockerfile scripts && docker run --rm -v \"$(pwd)/bin:/out\" softplc-builder",
+    "test": "node --test test/*.test.js",
     "test:plugins": "node --test test/plugin-integration.test.js"
   },
-  "engines": {
-    "node": ">=18"
-  },
-  "dependencies": {
-    "adm-zip": "^0.5.16",
-    "koffi": "^2.9.0",
-    "ws": "^8.18.0"
-  },
-  "keywords": [
-    "plc",
-    "softplc",
-    "iec61131",
-    "modbus",
-    "industrial",
-    "online-change"
-  ],
+  "engines": { "node": ">=18" },
+  "dependencies": { "adm-zip": "^0.5.16", "koffi": "^2.9.0", "ws": "^8.18.0" },
+  "keywords": ["plc", "softplc", "iec61131", "modbus", "industrial", "online-change", "io-mapping"],
   "license": "MIT"
 }

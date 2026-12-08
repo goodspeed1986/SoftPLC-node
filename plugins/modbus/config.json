@@ -1,54 +1,23 @@
 {
   "enabled": false,
   "params": {
-    "transport": "tcp",
-    "host": "127.0.0.1",
-    "port": 5020,
-    "timeout": 3000,
-    "polldelay": 200,
-    "maxreadlen": 125,
-    "maxbitreadlen": 2000,
-    "bo8": "be",
-    "bo16": "be",
-    "bo32": "sw",
-    "bo64": "be",
-    "sendChanges": 1,
-    "use_redundancy": 0
+    "transport": "tcp", "host": "127.0.0.1", "port": 5020,
+    "timeout": 3000, "polldelay": 200, "maxreadlen": 125,
+    "maxbitreadlen": 2000, "bo8": "be", "bo16": "be", "bo32": "sw",
+    "bo64": "be", "sendChanges": 1, "use_redundancy": 0
   },
-  "channels": [
-    {
-      "id": "1",
-      "chan": "HoldingRegister0",
-      "title": "Holding register 0",
-      "desc": "AO",
-      "r": 1,
-      "vartype": "int16",
-      "wvartype": "int16",
-      "address": "0x0000",
-      "waddress": "0x0000",
-      "strlength": 1,
-      "wstrlength": 1,
-      "manbo16": "be",
-      "offset": 0,
-      "unitid": 1,
-      "pollp": true,
-      "fcr": "3",
-      "fcw": "6",
-      "gr": true,
-      "usek": false,
-      "ks0": 0,
-      "ks": 100,
-      "kh0": 0,
-      "kh": 100
-    }
-  ],
-  "mappings": [
-    {
-    "channelId": "1",
-    "variable": "IN_ModbusHolding0",
-    "direction": "input",
-    "scale": 1,
-    "offset": 0
-  }
-  ]
+  "channels": [{
+    "id": "1", "chan": "HoldingRegister0", "title": "Holding register 0",
+    "desc": "AO", "r": 1, "vartype": "int16", "wvartype": "int16",
+    "address": "0x0000", "waddress": "0x0000", "strlength": 1,
+    "wstrlength": 1, "manbo16": "be", "offset": 0, "unitid": 1,
+    "pollp": true, "fcr": "3", "fcw": "6", "gr": true,
+    "usek": false, "ks0": 0, "ks": 100, "kh0": 0, "kh": 100
+  }],
+  "mappings": [{
+    "channelId": "1", "variable": "IN_ModbusHolding0",
+    "direction": "input", "scale": 1, "offset": 0,
+    "enabled": true,
+    "quality": { "timeoutMs": 2000, "onBad": "HOLD", "strict": false }
+  }]
 }

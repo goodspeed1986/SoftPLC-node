@@ -233,7 +233,7 @@ const modbus = new ModbusFieldBus(engine, { port: 5020 });
 // deliberately kept outside the native IEC scan thread.
 const pluginHost = new PluginHost({ rootDir: __dirname });
 const pluginConfig = pluginHost.loadConfig();
-const ioManager = new IoManager({ engine, pluginHost, mappings: pluginConfig.mappings });
+const ioManager = new IoManager({ engine, pluginHost, channels: pluginConfig.channels, mappings: pluginConfig.mappings });
 let pluginStatus = { state: 'not_started' };
 pluginHost.on('data', items => ioManager.handlePluginData(items));
 pluginHost.on('status', status => { pluginStatus = status; console.log('[PluginHost]', status); });
@@ -603,6 +603,31 @@ END_${upperType}
             }
         }
 
+        if (req.method === 'GET' && url.pathname === '/api/io-mappings') {
+            return sendJson(res, 200, {
+                ok: true,
+                mappings: pluginConfig.mappings,
+                status: ioManager.getMappingStatus(),
+                variables: (engine.meta && engine.meta.variableRegistry) || [],
+                channels: pluginConfig.channels || []
+            });
+        }
+
+        if (req.method === 'POST' && url.pathname === '/api/io-mappings') {
+            const body = await readJson(req);
+            if (!Array.isArray(body.mappings)) return sendJson(res, 400, { ok: false, error: 'mappings must be an array' });
+            try {
+                pluginConfig.mappings = body.mappings;
+                fs.mkdirSync(path.dirname(pluginHost.configPath), { recursive: true });
+                fs.writeFileSync(pluginHost.configPath, JSON.stringify(pluginConfig, null, 2) + '\n', 'utf8');
+                ioManager.setMappings(pluginConfig.mappings);
+                broadcastState();
+                return sendJson(res, 200, { ok: true, status: ioManager.getMappingStatus() });
+            } catch (err) {
+                return sendJson(res, 400, { ok: false, error: err.message });
+            }
+        }
+
         if (req.method === 'POST' && url.pathname === '/api/plant') {
             const patch = await readJson(req);
             Object.assign(modbus.plant, patch);
@@ -707,6 +732,7 @@ function handleCycleCompleted(outputs, diag) {
     }
 
     // Queue output commands over IPC; never perform equipment I/O in native scan.
+    ioManager.expireStaleInputs();
     ioManager.publishOutputs(freshOutputs);
 
     const now = Date.now();
@@ -752,6 +778,7 @@ function handleCycleCompleted(outputs, diag) {
         plant: modbus.plant,
         plugin: pluginStatus,
         io: ioManager.getSnapshot(),
+        ioMappings: ioManager.getMappingStatus(),
         modbus: {
             coils: Array.from(modbus.coils.slice(0, 8)),
             discreteInputs: Array.from(modbus.discreteInputs.slice(0, 8)),
@@ -849,7 +876,8 @@ function buildWsPacket() {
         telemetry: diag,
         variables,
         plugin: pluginStatus,
-        io: ioManager.getSnapshot()
+        io: ioManager.getSnapshot(),
+        ioMappings: ioManager.getMappingStatus()
     });
 }
 

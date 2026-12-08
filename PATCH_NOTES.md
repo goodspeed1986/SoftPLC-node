@@ -1,39 +1,22 @@
-# SoftPLC — IEC TIME debugger patch
+# SoftPLC I/O Mapping patch — 2026-12-08
 
-## Изменённые файлы
+## Files to merge into the project
 
-- `codegen.js`
-  - Добавлен тип `TIME` как отдельный bridge type.
-  - SharedMemory хранит `tv_sec` и `tv_nsec` в двух `int64_t` полях; это не зависит от размера C `long`.
-  - Генерируемый C читает поля существующего `IEC_TIME` через MatIEC accessor.
-  - JS bridge преобразует время в строку миллисекунд, например `2250 ms`.
-  - TIME не добавляется во входные поля, RETAIN snapshot и Online Change scalar state migration.
-  - В `variableRegistry` добавлены `isTime`, `displayUnit: "ms"` и `readOnly: true`.
-  - Существующая фильтрация скрытых полей FB сохранена: `EN`, `ENO`, `STATE`, `PREV_IN`, `CURRENT_TIME`, `START_TIME`.
-- `README.md`
-  - Документированы отображаемые поля TON и ограничения TIME bridge.
-- `test/time-debugger.test.js`
-  - Добавлен синтетический тест для TON-полей, layout, генерации C и форматирования времени.
+- `codegen.js` — exports GVL `%I` globals as native input slots and writes them through MatIEC global accessors; input bridge accepts full IEC paths and publishes one sequence per batch.
+- `io-manager.js` — new mapping resolver, validation, transforms, quality/timeout policies, input batching and output IPC.
+- `plugin-host.js` — keeps the loaded configuration available to the runtime/mapping manager.
+- `server.js` — wires configured channels into I/O Manager, publishes mapping telemetry and exposes mapping configuration endpoints.
+- `plugins/modbus/config.json` — the supplied configuration, with the original `enabled: false` retained and a compatibility quality policy added to its mapping.
+- `package.json` — adds `npm test` while preserving the original dependency set and Node >=18 requirement.
+- `test/` — Force/Online Change regression tests plus new I/O mapping and GVL input tests.
+- `index.js`, `bundler.js`, `README.md` — included as the matching base files/documentation; index.js and bundler.js were not changed by this patch.
 
-## Поля TON в отладчике
+## Important integration notes
 
-Показываются: `IN`, `PT`, `Q`, `ET`.
-Скрываются: `EN`, `ENO`, `STATE`, `PREV_IN`, `CURRENT_TIME`, `START_TIME`.
+This is a runtime/backend patch, not a full project export. It does not contain the Modbus driver implementation, `plugins/ih-plugin-api`, MatIEC/TinyCC toolchain binaries, project ST/GVL files, or a separately located `public/index.html`.
 
-Алгоритм TON, стандартная библиотека MatIEC и код вызова FB не меняются.
+The Web-IDE mapping UI is not modified here. The runtime exposes `GET/POST /api/io-mappings` so the UI can enumerate IEC variables/channels, edit mappings and display resolution/quality status. Integrate the UI into the actual `public/index.html` used by the deployment after confirming that file's current version.
 
-## Проверки
+Numeric `chstatus` meanings are not inferred. Configure `quality.goodValues` / `quality.badValues` from the actual driver contract and set `quality.strict: true` when unknown statuses must be rejected. The supplied legacy mapping remains permissive (`strict: false`) to avoid changing existing driver behavior without its source.
 
-```bash
-node --check codegen.js
-node --check test/time-debugger.test.js
-node test/time-debugger.test.js
-```
-
-Ожидаемый результат:
-
-```text
-PASS IEC TIME read-only bridge, millisecond formatting, TON public fields and internal-field filtering
-```
-
-Проверка синтетическая: она подтверждает JS-bridge и структуру генерируемого C-кода, но не заменяет сборку проекта реальным `iec2c`/TinyCC и запуск на целевой машине. Для применения нужно заменить `codegen.js` в текущем проекте и сохранить обновлённый README и тест.
+No real MatIEC/TinyCC compilation or hardware Modbus integration test was run in this environment. Tests cover JS behavior, generated-C content and the SharedArrayBuffer bridge layout.

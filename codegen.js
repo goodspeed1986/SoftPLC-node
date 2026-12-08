@@ -263,6 +263,12 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
             ...typeInfo
         };
         globalVariables.push(item);
+        // %I globals are real IEC input targets. Keep an independent input
+        // slot/offset: the same global is also exported through the output
+        // snapshot for diagnostics, so sharing cField would alias two SHM areas.
+        if (direction === 'input' && !item.isTime) {
+            inputs.push({ ...item, cField: `var_in_global_${idx}` });
+        }
         outputs.push(item);
     }
 
@@ -367,9 +373,12 @@ function generateCRuntime(meta, outputCPath, options = {}) {
 
     const applyInputsCode = meta.inputs
         .map(f => {
+            const valExpr = f.isBool ? `(tmp_${f.cField} ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))` : `tmp_${f.cField}`;
+            if (f.accessKind === 'global') {
+                return `                *(__GET_GLOBAL_${f.globalName}()) = ${valExpr};`;
+            }
             const { instVar, fieldPath } = splitInstanceAndField(f.fullPath || f.cExpr);
             const prefix = instVar ? `${instVar}.` : '';
-            const valExpr = f.isBool ? `(tmp_${f.cField} ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))` : `tmp_${f.cField}`;
             return `                __SET_VAR(${prefix},${fieldPath},,${valExpr});`;
         })
         .join('\n');
@@ -941,16 +950,26 @@ function createMemoryBridge(meta, fns, existingSab = null) {
             if (!valuesObj || typeof valuesObj !== 'object') return;
             withLock(() => {
                 const targets = meta.inputs || [];
-                const mapByUpper = new Map(targets.map(f => [f.name.toUpperCase(), f]));
+                const mapByUpper = new Map();
+                for (const field of targets) {
+                    for (const key of [field.name, field.fullPath, field.rawName]) {
+                        if (key) mapByUpper.set(String(key).trim().toUpperCase(), field);
+                    }
+                }
+                let written = 0;
                 for (const [rawKey, rawVal] of Object.entries(valuesObj)) {
                     if (rawVal === undefined) continue;
-                    const field = mapByUpper.get(String(rawKey).toUpperCase());
+                    const field = mapByUpper.get(String(rawKey).trim().toUpperCase());
                     if (!field) continue;
                     dataView[field.write](field.offset, coerceValue(field, rawVal), true);
+                    written++;
                 }
-                // Even sequence values denote a completed input snapshot.
-                const seq = dataView.getUint32(4, true);
-                dataView.setUint32(4, (seq + 2) >>> 0, true);
+                // One sequence increment publishes one coherent input snapshot.
+                if (written > 0) {
+                    const seq = dataView.getUint32(4, true);
+                    dataView.setUint32(4, (seq + 2) >>> 0, true);
+                }
+                return written;
             });
         },
 
