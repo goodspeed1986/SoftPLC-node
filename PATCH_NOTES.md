@@ -1,42 +1,39 @@
-# SoftPLC — IEC comments compatibility patch (2026-12-07)
+# SoftPLC — IEC TIME debugger patch
 
-## Состав патча
+## Изменённые файлы
 
-- `bundler.js` — удаление комментариев IEC из итогового `bundle.st` перед запуском MatIEC.
-- `README.md` — описание очистки комментариев, ограничений отладки TON/TIME и истории изменений.
-- `test/comments.test.js` — регрессионный тест.
-
-## Установка
-
-Сделайте резервную копию и замените в корне SoftPLC:
-
-- `bundler.js`
+- `codegen.js`
+  - Добавлен тип `TIME` как отдельный bridge type.
+  - SharedMemory хранит `tv_sec` и `tv_nsec` в двух `int64_t` полях; это не зависит от размера C `long`.
+  - Генерируемый C читает поля существующего `IEC_TIME` через MatIEC accessor.
+  - JS bridge преобразует время в строку миллисекунд, например `2250 ms`.
+  - TIME не добавляется во входные поля, RETAIN snapshot и Online Change scalar state migration.
+  - В `variableRegistry` добавлены `isTime`, `displayUnit: "ms"` и `readOnly: true`.
+  - Существующая фильтрация скрытых полей FB сохранена: `EN`, `ENO`, `STATE`, `PREV_IN`, `CURRENT_TIME`, `START_TIME`.
 - `README.md`
+  - Документированы отображаемые поля TON и ограничения TIME bridge.
+- `test/time-debugger.test.js`
+  - Добавлен синтетический тест для TON-полей, layout, генерации C и форматирования времени.
 
-Добавьте `test/comments.test.js` в каталог `test/`. Остальные файлы проекта не заменять.
+## Поля TON в отладчике
 
-## Поведение
+Показываются: `IN`, `PT`, `Q`, `ET`.
+Скрываются: `EN`, `ENO`, `STATE`, `PREV_IN`, `CURRENT_TIME`, `START_TIME`.
 
-- Удаляются однострочные `// ...` и блочные `(* ... *)` комментарии.
-- Поддерживаются вложенные блочные комментарии.
-- Строковые литералы в одинарных и двойных кавычках сохраняются, включая маркеры комментариев внутри них.
-- Комментарии заменяются пробелами; длина и CR/LF сохраняются, поэтому позиции строк для `lineMap` не сдвигаются.
-- Незакрытый блочный комментарий приводит к диагностике с номером строки.
-- Исходные `.st` и `.gvl` не переписываются; очищается только итоговый `bundle.st`.
+Алгоритм TON, стандартная библиотека MatIEC и код вызова FB не меняются.
 
 ## Проверки
 
-Успешно выполнены локально:
-
 ```bash
-node --check bundler.js
-node test/comments.test.js
-node test/variable-metadata.test.js
-node test/gvl.test.js
+node --check codegen.js
+node --check test/time-debugger.test.js
+node test/time-debugger.test.js
 ```
 
-Тесты Web-IDE не относятся к изменённому модулю и в этом минимальном патче не запускаются. Реальный `iec2c`/TinyCC на машине пользователя в этой среде недоступен, поэтому компиляцию пользовательского проекта нужно проверить после установки.
+Ожидаемый результат:
 
-## Отдельно о TON
+```text
+PASS IEC TIME read-only bridge, millisecond formatting, TON public fields and internal-field filtering
+```
 
-Поля `IN` и `Q` отображаются, так как имеют тип `BOOL`. `PT` и `ET` сейчас пропускаются из-за отсутствия `TIME` в `TYPE_MAP`. Внутренние поля `EN`, `ENO`, `STATE`, `PREV_IN`, `CURRENT_TIME`, `START_TIME` отфильтрованы явно. Поддержку `TIME` не включаем в этот патч до проверки точного C-представления MatIEC.
+Проверка синтетическая: она подтверждает JS-bridge и структуру генерируемого C-кода, но не заменяет сборку проекта реальным `iec2c`/TinyCC и запуск на целевой машине. Для применения нужно заменить `codegen.js` в текущем проекте и сохранить обновлённый README и тест.

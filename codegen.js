@@ -15,6 +15,9 @@ const TYPE_MAP = {
     LINT: { cType: 'int64_t', size: 8, align: 8, read: 'getBigInt64', write: 'setBigInt64' },
     ULINT: { cType: 'uint64_t', size: 8, align: 8, read: 'getBigUint64', write: 'setBigUint64' },
     LREAL: { cType: 'double', size: 8, align: 8, read: 'getFloat64', write: 'setFloat64' },
+    // IEC_TIME is IEC_TIMESPEC { long tv_sec; long tv_nsec; }.
+    // It is exported as two fixed-width int64 fields to keep the JS/C bridge ABI portable.
+    TIME: { cType: 'IEC_TIME', size: 16, align: 8, bridgeType: 'time', isTime: true },
 };
 
 const INTERNAL_FB_FIELDS = new Set(['EN', 'ENO', 'STATE', 'PREV_IN', 'CURRENT_TIME', 'START_TIME']);
@@ -213,7 +216,9 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
             ...typeInfo
         };
 
-        if (item.isRetain || varClass === 'IN' || varClass === 'IN_OUT') {
+        // TIME is currently a read-only diagnostic value. Do not generate an
+        // input/RETAIN write path for IEC_TIMESPEC until explicit write support exists.
+        if (!item.isTime && (item.isRetain || varClass === 'IN' || varClass === 'IN_OUT')) {
             inputs.push(item);
         }
 
@@ -272,7 +277,14 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
             offset += padding;
         }
         field.offset = offset;
-        structFields.push(`    ${field.cType} ${field.cField}; // ${field.name} (${field.iecType}${field.isRetain ? ' RETAIN' : ''}) @ ${offset}`);
+        if (field.isTime) {
+            field.offsetSec = offset;
+            field.offsetNsec = offset + 8;
+            structFields.push(`    int64_t ${field.cField}_sec; // ${field.name} (${field.iecType} seconds) @ ${offset}`);
+            structFields.push(`    int64_t ${field.cField}_nsec; // ${field.name} (${field.iecType} nanoseconds) @ ${offset + 8}`);
+        } else {
+            structFields.push(`    ${field.cType} ${field.cField}; // ${field.name} (${field.iecType}${field.isRetain ? ' RETAIN' : ''}) @ ${offset}`);
+        }
         offset += field.size;
     };
 
@@ -292,10 +304,11 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         globalVariables,
         variableRegistry: outputs.map(({ name, rawName, fullPath, iecType, varClass, direction,
             declarationKind, scopeKind, ownerType, isPhysicalIoCandidate, isRetain, location,
-            accessKind, globalName }) => ({
+            accessKind, globalName, isTime }) => ({
             name, rawName, fullPath, iecType, varClass, direction, declarationKind,
             scopeKind, ownerType, isPhysicalIoCandidate, isRetain, location,
-            accessKind: accessKind || 'pou', globalName: globalName || null
+            accessKind: accessKind || 'pou', globalName: globalName || null,
+            isTime: !!isTime, displayUnit: isTime ? 'ms' : null, readOnly: !!isTime
         })),
         structFields,
         externStructs,
@@ -332,12 +345,19 @@ function generateCRuntime(meta, outputCPath, options = {}) {
         .map(f => {
             if (f.accessKind === 'global') {
                 const valueExpr = `(*__GET_GLOBAL_${f.globalName}())`;
+                if (f.isTime) {
+                    return `        shm->${f.cField}_sec = (int64_t)(${valueExpr}).tv_sec;\n        shm->${f.cField}_nsec = (int64_t)(${valueExpr}).tv_nsec;`;
+                }
                 return f.isBool
                     ? `        shm->${f.cField} = (${valueExpr} ? 1 : 0);`
                     : `        shm->${f.cField} = (${f.cType})${valueExpr};`;
             }
             const { instVar, fieldPath } = splitInstanceAndField(f.fullPath || f.cExpr);
             const target = instVar ? `${instVar}.${fieldPath}` : fieldPath;
+            if (f.isTime) {
+                const valueExpr = `__GET_VAR(${target},)`;
+                return `        shm->${f.cField}_sec = (int64_t)(${valueExpr}).tv_sec;\n        shm->${f.cField}_nsec = (int64_t)(${valueExpr}).tv_nsec;`;
+            }
             return f.isBool
                 ? `        shm->${f.cField} = (__GET_VAR(${target},) ? 1 : 0);`
                 : `        shm->${f.cField} = (${f.cType})__GET_VAR(${target},);`;
@@ -346,15 +366,16 @@ function generateCRuntime(meta, outputCPath, options = {}) {
 
     // State restore is limited to scalar VAR entries exported by MatIEC.
     // Hidden FB internals/timer implementation fields are not assumed present.
-    const stateTempDecls = meta.outputs
+    const migratableOutputs = meta.outputs.filter(f => !f.isTime);
+    const stateTempDecls = migratableOutputs
         .map(f => `    ${f.cType} state_${f.cField} = (${f.cType})0;`)
         .join('\n');
 
-    const readStateCode = meta.outputs
+    const readStateCode = migratableOutputs
         .map(f => `        state_${f.cField} = shm->${f.cField};`)
         .join('\n');
 
-    const applyStateCode = meta.outputs
+    const applyStateCode = migratableOutputs
         .map(f => {
             const valExpr = f.isBool
                 ? `(state_${f.cField} ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))`
@@ -766,6 +787,19 @@ EXPORT void plc_stop(void) {
 `;
     fs.writeFileSync(outputCPath, cCode, 'utf-8');
 }
+function formatIecTimeMilliseconds(seconds, nanoseconds) {
+    // Use BigInt so long/int width and large durations do not lose precision.
+    const totalNs = seconds * 1000000000n + nanoseconds;
+    const negative = totalNs < 0n;
+    const absNs = negative ? -totalNs : totalNs;
+    const wholeMs = absNs / 1000000n;
+    // Show milliseconds to microsecond precision (3 fractional digits).
+    const fractionalUs = (absNs % 1000000n) / 1000n;
+    const fraction = fractionalUs.toString().padStart(3, '0').replace(/0+$/, '');
+    const sign = negative ? '-' : '';
+    return `${sign}${wholeMs.toString()}${fraction ? `.${fraction}` : ''} ms`;
+}
+
 function createMemoryBridge(meta, fns, existingSab = null) {
     if (!fns || typeof fns.plc_shm_lock !== 'function' ||
         typeof fns.plc_shm_unlock !== 'function') {
@@ -825,6 +859,12 @@ function createMemoryBridge(meta, fns, existingSab = null) {
             return withLock(() => {
                 const result = {};
                 for (const field of meta.outputs || []) {
+                    if (field.isTime) {
+                        const seconds = dataView.getBigInt64(field.offsetSec, true);
+                        const nanoseconds = dataView.getBigInt64(field.offsetNsec, true);
+                        result[field.name] = formatIecTimeMilliseconds(seconds, nanoseconds);
+                        continue;
+                    }
                     const raw = dataView[field.read](field.offset, true);
                     result[field.name] = field.isBool ? raw === 1 : raw;
                 }
@@ -836,7 +876,7 @@ function createMemoryBridge(meta, fns, existingSab = null) {
             return withLock(() => {
                 const result = {};
                 for (const field of meta.outputs || []) {
-                    if (!field.isRetain) continue;
+                    if (!field.isRetain || field.isTime) continue;
                     const raw = dataView[field.read](field.offset, true);
                     result[field.name] = field.isBool ? raw === 1 : raw;
                 }
@@ -850,6 +890,7 @@ function createMemoryBridge(meta, fns, existingSab = null) {
             return withLock(() => {
                 const state = {};
                 for (const field of meta.outputs || []) {
+                    if (field.isTime) continue; // read-only diagnostic state, not scalar migration
                     const raw = dataView[field.read](field.offset, true);
                     state[field.fullPath] = {
                         iecType: field.iecType,
@@ -870,6 +911,7 @@ function createMemoryBridge(meta, fns, existingSab = null) {
                 let restored = 0;
                 let skipped = 0;
                 for (const field of meta.outputs || []) {
+                    if (field.isTime) continue;
                     const entry = snapshot[field.fullPath];
                     if (!entry || entry.iecType !== field.iecType ||
                         entry.value === undefined) {

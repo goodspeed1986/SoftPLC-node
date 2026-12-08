@@ -88,8 +88,14 @@ typedef struct {
     float var_out_8; // CNT1 (REAL) @ 52
     float var_out_9; // TEST1 (REAL) @ 56
     uint8_t var_out_10; // TIMER1_IN (BOOL) @ 60
-    uint8_t var_out_11; // TIMER1_Q (BOOL) @ 61
-    uint8_t var_out_12; // GSTART1 (BOOL) @ 62
+    uint8_t _pad_61[3];
+    int64_t var_out_11_sec; // TIMER1_PT (TIME seconds) @ 64
+    int64_t var_out_11_nsec; // TIMER1_PT (TIME nanoseconds) @ 72
+    uint8_t var_out_12; // TIMER1_Q (BOOL) @ 80
+    uint8_t _pad_81[7];
+    int64_t var_out_13_sec; // TIMER1_ET (TIME seconds) @ 88
+    int64_t var_out_13_nsec; // TIMER1_ET (TIME nanoseconds) @ 96
+    uint8_t var_out_14; // GSTART1 (BOOL) @ 104
 } SharedMemoryLayout;
 #pragma pack(pop)
 
@@ -178,8 +184,12 @@ static void write_outputs_to_shm(void) {
         shm->var_out_8 = (float)__GET_VAR(STD_RESSOURCE__MAININST.CNT1,);
         shm->var_out_9 = (float)__GET_VAR(STD_RESSOURCE__MAININST.TEST1,);
         shm->var_out_10 = (__GET_VAR(STD_RESSOURCE__MAININST.TIMER1.IN,) ? 1 : 0);
-        shm->var_out_11 = (__GET_VAR(STD_RESSOURCE__MAININST.TIMER1.Q,) ? 1 : 0);
-        shm->var_out_12 = ((*__GET_GLOBAL_GSTART1()) ? 1 : 0);
+        shm->var_out_11_sec = (int64_t)(__GET_VAR(STD_RESSOURCE__MAININST.TIMER1.PT,)).tv_sec;
+        shm->var_out_11_nsec = (int64_t)(__GET_VAR(STD_RESSOURCE__MAININST.TIMER1.PT,)).tv_nsec;
+        shm->var_out_12 = (__GET_VAR(STD_RESSOURCE__MAININST.TIMER1.Q,) ? 1 : 0);
+        shm->var_out_13_sec = (int64_t)(__GET_VAR(STD_RESSOURCE__MAININST.TIMER1.ET,)).tv_sec;
+        shm->var_out_13_nsec = (int64_t)(__GET_VAR(STD_RESSOURCE__MAININST.TIMER1.ET,)).tv_nsec;
+        shm->var_out_14 = ((*__GET_GLOBAL_GSTART1()) ? 1 : 0);
     SHM_UNLOCK();
 }
 
@@ -196,8 +206,8 @@ static void apply_state_from_shm(void) {
     float state_var_out_8 = (float)0;
     float state_var_out_9 = (float)0;
     uint8_t state_var_out_10 = (uint8_t)0;
-    uint8_t state_var_out_11 = (uint8_t)0;
     uint8_t state_var_out_12 = (uint8_t)0;
+    uint8_t state_var_out_14 = (uint8_t)0;
     bool restore = false;
     SHM_LOCK();
     restore = (shm->cmd_flags & 2U) != 0;
@@ -213,8 +223,8 @@ static void apply_state_from_shm(void) {
         state_var_out_8 = shm->var_out_8;
         state_var_out_9 = shm->var_out_9;
         state_var_out_10 = shm->var_out_10;
-        state_var_out_11 = shm->var_out_11;
         state_var_out_12 = shm->var_out_12;
+        state_var_out_14 = shm->var_out_14;
         shm->cmd_flags &= ~2U;
     }
     SHM_UNLOCK();
@@ -231,8 +241,8 @@ static void apply_state_from_shm(void) {
         __SET_VAR(STD_RESSOURCE__MAININST.,CNT1,,state_var_out_8);
         __SET_VAR(STD_RESSOURCE__MAININST.,TEST1,,state_var_out_9);
         __SET_VAR(STD_RESSOURCE__MAININST.,TIMER1.IN,,(state_var_out_10 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
-        __SET_VAR(STD_RESSOURCE__MAININST.,TIMER1.Q,,(state_var_out_11 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
-        if (!__IS_GLOBAL_GSTART1_FORCED()) *(__GET_GLOBAL_GSTART1()) = (state_var_out_12 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE));
+        __SET_VAR(STD_RESSOURCE__MAININST.,TIMER1.Q,,(state_var_out_12 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
+        if (!__IS_GLOBAL_GSTART1_FORCED()) *(__GET_GLOBAL_GSTART1()) = (state_var_out_14 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE));
     }
 }
 

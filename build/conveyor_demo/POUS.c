@@ -20,6 +20,9 @@ void PRG_CONVEYOR_body__(PRG_CONVEYOR *data__) {
   __SET_VAR(data__->,CNT,,(__GET_VAR(data__->CNT,) + 1));
   __SET_VAR(data__->,CNT1,,(__GET_VAR(data__->CNT1,) + 1.0));
   __SET_VAR(data__->,TEST1,,(__GET_VAR(data__->TEST1,) + 0.2));
+  __SET_VAR(data__->TIMER1.,IN,,__GET_VAR(data__->STARTBTN,));
+  __SET_VAR(data__->TIMER1.,PT,,__time_to_timespec(1, 0, 2, 0, 0, 0));
+  TON_body__(&data__->TIMER1);
   if ((__GET_VAR(data__->FAULT,) || __GET_VAR(data__->STOPBTN,))) {
     __SET_VAR(data__->,RUNNING,,__BOOL_LITERAL(FALSE));
   } else if (__GET_VAR(data__->STARTBTN,)) {

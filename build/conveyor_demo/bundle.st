@@ -24,6 +24,7 @@ END_VAR
 CNT:=CNT+1;
 CNT1:=CNT1+1.0;
 TEST1:= TEST1 + 0.2;
+Timer1(IN:=StartBtn, PT:= T#2s);
     IF Fault OR StopBtn THEN
         Running := FALSE;
     ELSIF StartBtn THEN
