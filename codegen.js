@@ -291,10 +291,20 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
     inputs.forEach(placeField);
     outputs.forEach(placeField);
 
+    // Each migratable output gets its own restore marker. A global restore bit
+    // alone is insufficient: absent/new variables must keep config_init__ values.
+    for (const field of outputs) {
+        if (field.isTime) continue;
+        field.restoreFlagOffset = offset;
+        field.restoreFlagField = `restore_${field.cField}`;
+        structFields.push(`    uint8_t ${field.restoreFlagField}; // per-variable Online Change restore marker @ ${offset}`);
+        offset += 1;
+    }
+
     const totalSize = Math.ceil(Math.max(offset, 64) / 64) * 64;
     const signature = JSON.stringify({
         inputs: inputs.map(i => [i.name, i.iecType, i.offset]),
-        outputs: outputs.map(o => [o.name, o.iecType, o.offset])
+        outputs: outputs.map(o => [o.name, o.iecType, o.offset, o.restoreFlagOffset ?? null])
     });
 
     return {
@@ -368,11 +378,11 @@ function generateCRuntime(meta, outputCPath, options = {}) {
     // Hidden FB internals/timer implementation fields are not assumed present.
     const migratableOutputs = meta.outputs.filter(f => !f.isTime);
     const stateTempDecls = migratableOutputs
-        .map(f => `    ${f.cType} state_${f.cField} = (${f.cType})0;`)
+        .map(f => `    ${f.cType} state_${f.cField} = (${f.cType})0;\n    bool restore_${f.cField} = false;`)
         .join('\n');
 
     const readStateCode = migratableOutputs
-        .map(f => `        state_${f.cField} = shm->${f.cField};`)
+        .map(f => `        restore_${f.cField} = shm->${f.restoreFlagField} != 0;\n        if (restore_${f.cField}) state_${f.cField} = shm->${f.cField};\n        shm->${f.restoreFlagField} = 0;`)
         .join('\n');
 
     const applyStateCode = migratableOutputs
@@ -380,12 +390,15 @@ function generateCRuntime(meta, outputCPath, options = {}) {
             const valExpr = f.isBool
                 ? `(state_${f.cField} ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))`
                 : `state_${f.cField}`;
+            let assignment;
             if (f.accessKind === 'global') {
-                return `        if (!__IS_GLOBAL_${f.globalName}_FORCED()) *(__GET_GLOBAL_${f.globalName}()) = ${valExpr};`;
+                assignment = `if (!__IS_GLOBAL_${f.globalName}_FORCED()) *(__GET_GLOBAL_${f.globalName}()) = ${valExpr};`;
+            } else {
+                const { instVar, fieldPath } = splitInstanceAndField(f.fullPath || f.cExpr);
+                const prefix = instVar ? `${instVar}.` : '';
+                assignment = `__SET_VAR(${prefix},${fieldPath},,${valExpr});`;
             }
-            const { instVar, fieldPath } = splitInstanceAndField(f.fullPath || f.cExpr);
-            const prefix = instVar ? `${instVar}.` : '';
-            return `        __SET_VAR(${prefix},${fieldPath},,${valExpr});`;
+            return `        if (restore_${f.cField}) { ${assignment} }`;
         })
         .join('\n');
 
@@ -910,8 +923,12 @@ function createMemoryBridge(meta, fns, existingSab = null) {
             return withLock(() => {
                 let restored = 0;
                 let skipped = 0;
+                // Clear the global staged-restore bit before publishing this snapshot.
+                // Bit 0 (diagnostic reset) is owned by a different command path.
+                dataView.setUint32(28, dataView.getUint32(28, true) & ~2, true);
                 for (const field of meta.outputs || []) {
                     if (field.isTime) continue;
+                    dataView.setUint8(field.restoreFlagOffset, 0);
                     const entry = snapshot[field.fullPath];
                     if (!entry || entry.iecType !== field.iecType ||
                         entry.value === undefined) {
@@ -923,6 +940,7 @@ function createMemoryBridge(meta, fns, existingSab = null) {
                         coerceValue(field, entry.value),
                         true
                     );
+                    dataView.setUint8(field.restoreFlagOffset, 1);
                     restored++;
                 }
                 if (restored > 0) {

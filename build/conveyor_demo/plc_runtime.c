@@ -95,7 +95,24 @@ typedef struct {
     uint8_t _pad_81[7];
     int64_t var_out_13_sec; // TIMER1_ET (TIME seconds) @ 88
     int64_t var_out_13_nsec; // TIMER1_ET (TIME nanoseconds) @ 96
-    uint8_t var_out_14; // GSTART1 (BOOL) @ 104
+    float var_out_14; // ADDER (REAL) @ 104
+    float var_out_15; // ADDER2 (REAL) @ 108
+    uint8_t var_out_16; // GSTART1 (BOOL) @ 112
+    uint8_t restore_var_out_0; // per-variable Online Change restore marker @ 113
+    uint8_t restore_var_out_1; // per-variable Online Change restore marker @ 114
+    uint8_t restore_var_out_2; // per-variable Online Change restore marker @ 115
+    uint8_t restore_var_out_3; // per-variable Online Change restore marker @ 116
+    uint8_t restore_var_out_4; // per-variable Online Change restore marker @ 117
+    uint8_t restore_var_out_5; // per-variable Online Change restore marker @ 118
+    uint8_t restore_var_out_6; // per-variable Online Change restore marker @ 119
+    uint8_t restore_var_out_7; // per-variable Online Change restore marker @ 120
+    uint8_t restore_var_out_8; // per-variable Online Change restore marker @ 121
+    uint8_t restore_var_out_9; // per-variable Online Change restore marker @ 122
+    uint8_t restore_var_out_10; // per-variable Online Change restore marker @ 123
+    uint8_t restore_var_out_12; // per-variable Online Change restore marker @ 124
+    uint8_t restore_var_out_14; // per-variable Online Change restore marker @ 125
+    uint8_t restore_var_out_15; // per-variable Online Change restore marker @ 126
+    uint8_t restore_var_out_16; // per-variable Online Change restore marker @ 127
 } SharedMemoryLayout;
 #pragma pack(pop)
 
@@ -189,60 +206,113 @@ static void write_outputs_to_shm(void) {
         shm->var_out_12 = (__GET_VAR(STD_RESSOURCE__MAININST.TIMER1.Q,) ? 1 : 0);
         shm->var_out_13_sec = (int64_t)(__GET_VAR(STD_RESSOURCE__MAININST.TIMER1.ET,)).tv_sec;
         shm->var_out_13_nsec = (int64_t)(__GET_VAR(STD_RESSOURCE__MAININST.TIMER1.ET,)).tv_nsec;
-        shm->var_out_14 = ((*__GET_GLOBAL_GSTART1()) ? 1 : 0);
+        shm->var_out_14 = (float)__GET_VAR(STD_RESSOURCE__MAININST.ADDER,);
+        shm->var_out_15 = (float)__GET_VAR(STD_RESSOURCE__MAININST.ADDER2,);
+        shm->var_out_16 = ((*__GET_GLOBAL_GSTART1()) ? 1 : 0);
     SHM_UNLOCK();
 }
 
 /* Consume a staged scalar state snapshot once, after config_init__. */
 static void apply_state_from_shm(void) {
     uint8_t state_var_out_0 = (uint8_t)0;
+    bool restore_var_out_0 = false;
     uint8_t state_var_out_1 = (uint8_t)0;
+    bool restore_var_out_1 = false;
     uint8_t state_var_out_2 = (uint8_t)0;
+    bool restore_var_out_2 = false;
     int16_t state_var_out_3 = (int16_t)0;
+    bool restore_var_out_3 = false;
     uint8_t state_var_out_4 = (uint8_t)0;
+    bool restore_var_out_4 = false;
     uint8_t state_var_out_5 = (uint8_t)0;
+    bool restore_var_out_5 = false;
     uint8_t state_var_out_6 = (uint8_t)0;
+    bool restore_var_out_6 = false;
     int16_t state_var_out_7 = (int16_t)0;
+    bool restore_var_out_7 = false;
     float state_var_out_8 = (float)0;
+    bool restore_var_out_8 = false;
     float state_var_out_9 = (float)0;
+    bool restore_var_out_9 = false;
     uint8_t state_var_out_10 = (uint8_t)0;
+    bool restore_var_out_10 = false;
     uint8_t state_var_out_12 = (uint8_t)0;
-    uint8_t state_var_out_14 = (uint8_t)0;
+    bool restore_var_out_12 = false;
+    float state_var_out_14 = (float)0;
+    bool restore_var_out_14 = false;
+    float state_var_out_15 = (float)0;
+    bool restore_var_out_15 = false;
+    uint8_t state_var_out_16 = (uint8_t)0;
+    bool restore_var_out_16 = false;
     bool restore = false;
     SHM_LOCK();
     restore = (shm->cmd_flags & 2U) != 0;
     if (restore) {
-        state_var_out_0 = shm->var_out_0;
-        state_var_out_1 = shm->var_out_1;
-        state_var_out_2 = shm->var_out_2;
-        state_var_out_3 = shm->var_out_3;
-        state_var_out_4 = shm->var_out_4;
-        state_var_out_5 = shm->var_out_5;
-        state_var_out_6 = shm->var_out_6;
-        state_var_out_7 = shm->var_out_7;
-        state_var_out_8 = shm->var_out_8;
-        state_var_out_9 = shm->var_out_9;
-        state_var_out_10 = shm->var_out_10;
-        state_var_out_12 = shm->var_out_12;
-        state_var_out_14 = shm->var_out_14;
+        restore_var_out_0 = shm->restore_var_out_0 != 0;
+        if (restore_var_out_0) state_var_out_0 = shm->var_out_0;
+        shm->restore_var_out_0 = 0;
+        restore_var_out_1 = shm->restore_var_out_1 != 0;
+        if (restore_var_out_1) state_var_out_1 = shm->var_out_1;
+        shm->restore_var_out_1 = 0;
+        restore_var_out_2 = shm->restore_var_out_2 != 0;
+        if (restore_var_out_2) state_var_out_2 = shm->var_out_2;
+        shm->restore_var_out_2 = 0;
+        restore_var_out_3 = shm->restore_var_out_3 != 0;
+        if (restore_var_out_3) state_var_out_3 = shm->var_out_3;
+        shm->restore_var_out_3 = 0;
+        restore_var_out_4 = shm->restore_var_out_4 != 0;
+        if (restore_var_out_4) state_var_out_4 = shm->var_out_4;
+        shm->restore_var_out_4 = 0;
+        restore_var_out_5 = shm->restore_var_out_5 != 0;
+        if (restore_var_out_5) state_var_out_5 = shm->var_out_5;
+        shm->restore_var_out_5 = 0;
+        restore_var_out_6 = shm->restore_var_out_6 != 0;
+        if (restore_var_out_6) state_var_out_6 = shm->var_out_6;
+        shm->restore_var_out_6 = 0;
+        restore_var_out_7 = shm->restore_var_out_7 != 0;
+        if (restore_var_out_7) state_var_out_7 = shm->var_out_7;
+        shm->restore_var_out_7 = 0;
+        restore_var_out_8 = shm->restore_var_out_8 != 0;
+        if (restore_var_out_8) state_var_out_8 = shm->var_out_8;
+        shm->restore_var_out_8 = 0;
+        restore_var_out_9 = shm->restore_var_out_9 != 0;
+        if (restore_var_out_9) state_var_out_9 = shm->var_out_9;
+        shm->restore_var_out_9 = 0;
+        restore_var_out_10 = shm->restore_var_out_10 != 0;
+        if (restore_var_out_10) state_var_out_10 = shm->var_out_10;
+        shm->restore_var_out_10 = 0;
+        restore_var_out_12 = shm->restore_var_out_12 != 0;
+        if (restore_var_out_12) state_var_out_12 = shm->var_out_12;
+        shm->restore_var_out_12 = 0;
+        restore_var_out_14 = shm->restore_var_out_14 != 0;
+        if (restore_var_out_14) state_var_out_14 = shm->var_out_14;
+        shm->restore_var_out_14 = 0;
+        restore_var_out_15 = shm->restore_var_out_15 != 0;
+        if (restore_var_out_15) state_var_out_15 = shm->var_out_15;
+        shm->restore_var_out_15 = 0;
+        restore_var_out_16 = shm->restore_var_out_16 != 0;
+        if (restore_var_out_16) state_var_out_16 = shm->var_out_16;
+        shm->restore_var_out_16 = 0;
         shm->cmd_flags &= ~2U;
     }
     SHM_UNLOCK();
 
     if (restore) {
-        __SET_VAR(STD_RESSOURCE__MAININST.,STARTBTN,,(state_var_out_0 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
-        __SET_VAR(STD_RESSOURCE__MAININST.,STOPBTN,,(state_var_out_1 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
-        __SET_VAR(STD_RESSOURCE__MAININST.,FAULT,,(state_var_out_2 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
-        __SET_VAR(STD_RESSOURCE__MAININST.,MODBUSHOLDING0,,state_var_out_3);
-        __SET_VAR(STD_RESSOURCE__MAININST.,MOTOR,,(state_var_out_4 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
-        __SET_VAR(STD_RESSOURCE__MAININST.,ALARM,,(state_var_out_5 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
-        __SET_VAR(STD_RESSOURCE__MAININST.,RUNNING,,(state_var_out_6 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
-        __SET_VAR(STD_RESSOURCE__MAININST.,CNT,,state_var_out_7);
-        __SET_VAR(STD_RESSOURCE__MAININST.,CNT1,,state_var_out_8);
-        __SET_VAR(STD_RESSOURCE__MAININST.,TEST1,,state_var_out_9);
-        __SET_VAR(STD_RESSOURCE__MAININST.,TIMER1.IN,,(state_var_out_10 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
-        __SET_VAR(STD_RESSOURCE__MAININST.,TIMER1.Q,,(state_var_out_12 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)));
-        if (!__IS_GLOBAL_GSTART1_FORCED()) *(__GET_GLOBAL_GSTART1()) = (state_var_out_14 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE));
+        if (restore_var_out_0) { __SET_VAR(STD_RESSOURCE__MAININST.,STARTBTN,,(state_var_out_0 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+        if (restore_var_out_1) { __SET_VAR(STD_RESSOURCE__MAININST.,STOPBTN,,(state_var_out_1 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+        if (restore_var_out_2) { __SET_VAR(STD_RESSOURCE__MAININST.,FAULT,,(state_var_out_2 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+        if (restore_var_out_3) { __SET_VAR(STD_RESSOURCE__MAININST.,MODBUSHOLDING0,,state_var_out_3); }
+        if (restore_var_out_4) { __SET_VAR(STD_RESSOURCE__MAININST.,MOTOR,,(state_var_out_4 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+        if (restore_var_out_5) { __SET_VAR(STD_RESSOURCE__MAININST.,ALARM,,(state_var_out_5 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+        if (restore_var_out_6) { __SET_VAR(STD_RESSOURCE__MAININST.,RUNNING,,(state_var_out_6 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+        if (restore_var_out_7) { __SET_VAR(STD_RESSOURCE__MAININST.,CNT,,state_var_out_7); }
+        if (restore_var_out_8) { __SET_VAR(STD_RESSOURCE__MAININST.,CNT1,,state_var_out_8); }
+        if (restore_var_out_9) { __SET_VAR(STD_RESSOURCE__MAININST.,TEST1,,state_var_out_9); }
+        if (restore_var_out_10) { __SET_VAR(STD_RESSOURCE__MAININST.,TIMER1.IN,,(state_var_out_10 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+        if (restore_var_out_12) { __SET_VAR(STD_RESSOURCE__MAININST.,TIMER1.Q,,(state_var_out_12 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))); }
+        if (restore_var_out_14) { __SET_VAR(STD_RESSOURCE__MAININST.,ADDER,,state_var_out_14); }
+        if (restore_var_out_15) { __SET_VAR(STD_RESSOURCE__MAININST.,ADDER2,,state_var_out_15); }
+        if (restore_var_out_16) { if (!__IS_GLOBAL_GSTART1_FORCED()) *(__GET_GLOBAL_GSTART1()) = (state_var_out_16 ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE)); }
     }
 }
 

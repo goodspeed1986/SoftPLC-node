@@ -15,14 +15,16 @@ CNT: INT:=0;
 CNT1: REAL;
 TEST1: REAL;
 Timer1 : TON;
+ADDER: REAL:= 2.0;
+ADDER2: REAL:=3.0;
         
     END_VAR
 VAR_EXTERNAL
    gStart1 : BOOL;
 END_VAR
 
-CNT:=CNT+1;
-CNT1:=CNT1+1.0;
+CNT:=CNT+REAL_TO_INT(ADDER2);
+CNT1:=CNT1+ADDER2;
 TEST1:= TEST1 + 0.2;
 Timer1(IN:=StartBtn, PT:= T#2s);
     IF Fault OR StopBtn THEN
