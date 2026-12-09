@@ -1,5 +1,6 @@
 PROGRAM PRG_Conveyor
-    VAR_INPUT
+
+VAR_INPUT
         StartBtn : BOOL;
         StopBtn  : BOOL;
         Fault    : BOOL;
@@ -11,12 +12,13 @@ PROGRAM PRG_Conveyor
     END_VAR
     VAR
         Running     : BOOL := FALSE;
-CNT: INT:=0;
-CNT1: REAL;
-TEST1: REAL;
-Timer1 : TON;
-ADDER: REAL:= 2.0;
-ADDER2: REAL:=3.0;
+        CNT: INT:=0;
+        CNT1: REAL;
+        TEST1: REAL;
+
+        Timer1 : TON;
+        ADDER: REAL:= 2.0;
+        ADDER2: REAL:=3.0;
         
     END_VAR
 VAR_EXTERNAL
@@ -34,6 +36,7 @@ Timer1(IN:=StartBtn, PT:= T#2s);
     END_IF;
     Motor := Running AND NOT Fault;
     Alarm := Fault;
+
 END_PROGRAM
 CONFIGURATION STD_CONF
 VAR_GLOBAL

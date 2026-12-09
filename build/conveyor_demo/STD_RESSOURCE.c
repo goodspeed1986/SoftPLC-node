@@ -25,7 +25,7 @@ void STD_RESSOURCE_init__(void) {
   retain = 0;
   
   MAINTASK = __BOOL_LITERAL(FALSE);
-  PRG_CONVEYOR_init__(&MAININST,retain);
+  PRG_CONVEYOR_init__(&MAININST,1);
 }
 
 void STD_RESSOURCE_run__(unsigned long tick) {
