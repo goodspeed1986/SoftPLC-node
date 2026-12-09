@@ -4,6 +4,24 @@
 #include "accessor.h"
 #include "iec_std_lib.h"
 
+// FUNCTION_BLOCK TEST_FB
+// Data part
+typedef struct {
+  // FB Interface - IN, OUT, IN_OUT variables
+  __DECLARE_VAR(BOOL,EN)
+  __DECLARE_VAR(BOOL,ENO)
+  __DECLARE_VAR(BOOL,ENABLE)
+  __DECLARE_VAR(BOOL,ACTIVE)
+
+  // FB private variables - TEMP, private and located variables
+  R_TRIG EDGETRIG;
+  TON PULSEGEN;
+
+} TEST_FB;
+
+void TEST_FB_init__(TEST_FB *data__, BOOL retain);
+// Code part
+void TEST_FB_body__(TEST_FB *data__);
 // PROGRAM PRG_CONVEYOR
 // Data part
 typedef struct {
@@ -23,6 +41,7 @@ typedef struct {
   TON TIMER1;
   __DECLARE_VAR(REAL,ADDER)
   __DECLARE_VAR(REAL,ADDER2)
+  TEST_FB TEST_FB1;
   __DECLARE_EXTERNAL(BOOL,GSTART1)
 
 } PRG_CONVEYOR;

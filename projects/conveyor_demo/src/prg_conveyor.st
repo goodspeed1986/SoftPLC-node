@@ -19,15 +19,18 @@ VAR_INPUT
         Timer1 : TON;
         ADDER: REAL:= 2.0;
         ADDER2: REAL:=3.0;
+        test_fb1 : test_fb;
 //dfgjgh
     END_VAR
 VAR_EXTERNAL
    gStart1 : BOOL;
+  
 END_VAR
 
 CNT:=CNT+REAL_TO_INT(ADDER2);
 CNT1:=CNT1+ADDER2;
 TEST1:= TEST1 + 0.2;
+test_fb1();
 Timer1(IN:=StartBtn, PT:= T#2s);
     IF Fault OR StopBtn THEN
         Running := FALSE;
