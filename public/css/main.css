@@ -1,0 +1,39 @@
+
+:root{color-scheme:dark;--bg:#0b1020;--surface:#111a2d;--surface2:#172238;--line:#293852;--text:#e7edf7;--muted:#91a0b8;--accent:#65b8ff;--green:#42d392;--amber:#f4bd5e;--red:#ff6b78}
+*{box-sizing:border-box}
+body{height:100vh;overflow:hidden;margin:0;background:var(--bg);color:var(--text);font:13px Inter,"Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column}
+header{height:58px;flex:none;display:flex;align-items:center;gap:12px;padding:0 16px;background:#0d1527;border-bottom:1px solid var(--line)}
+.brand{font-weight:800;color:#dcecff;white-space:nowrap}
+.proj-bar{display:flex;gap:6px;align-items:center}
+.telemetry{margin-left:auto;display:flex;gap:12px;color:var(--muted);font:11px monospace}
+.connection-status{display:flex;align-items:center;gap:6px;padding:5px 8px;border:1px solid var(--line);border-radius:16px;background:#111a2d;color:var(--muted);font:10px monospace;white-space:nowrap}
+.connection-dot{width:7px;height:7px;border-radius:50%;background:#718096;box-shadow:0 0 0 3px rgba(113,128,150,.12)}
+.connection-status.connected{color:#8ce5bd;border-color:#245a48}
+.connection-status.connected .connection-dot{background:#42d392;box-shadow:0 0 0 3px rgba(66,211,146,.14)}
+.connection-status.waiting{color:#ffdb91;border-color:#66532e}
+.connection-status.waiting .connection-dot{background:#f4bd5e;box-shadow:0 0 0 3px rgba(244,189,94,.14)}
+.connection-status.disconnected{color:#ffabb5;border-color:#663744}
+.connection-status.disconnected .connection-dot{background:#ff6b78;box-shadow:0 0 0 3px rgba(255,107,120,.14)}
+button,select,input{background:#0b1426;color:var(--text);border:1px solid #344763;border-radius:6px;padding:7px 9px;font-size:11px}
+button{background:#263650;cursor:pointer;font-weight:700}
+button:hover{filter:brightness(1.15)}
+button:disabled{opacity:.4;cursor:not-allowed}
+.primary{background:#174f43}
+.danger{background:#512c3a}
+.warn{background:#5a4728}
+.info{background:#173f61}
+.section-head{height:38px}
+.section-head span{font-size:10px;color:var(--muted);font-weight:500}
+table{width:100%;border-collapse:collapse;font:11px ui-monospace,monospace}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid rgba(41,56,82,.7);white-space:nowrap}
+th{position:sticky;top:0;background:#131f34;color:var(--muted);font:9px sans-serif;text-transform:uppercase}
+td{color:#d8e2f1}
+.mode-switch{display:flex;gap:4px;margin-right:8px}
+.mode-switch button.active{background:#17634f;border-color:#42d392;color:#eafff5}
+.hint{font-size:10px;line-height:1.5;color:var(--muted)}
+@media(max-width:1100px){.main{grid-template-columns:205px minmax(350px,1fr)}.right-pane{grid-column:1/-1;min-height:360px}.telemetry{display:none}}
+@media(max-width:700px){body{height:auto;min-height:100vh;overflow:auto}.main{display:flex;flex-direction:column}.pane{min-height:300px}.center{min-height:700px}}
+.object-workspace{flex:1;min-height:0;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:18px}
+
+/* The HTML hidden attribute must win over component display rules. */
+[hidden] { display: none !important; }

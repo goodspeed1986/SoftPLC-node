@@ -1,0 +1,2 @@
+export function getRuntimeName(v){return String(v.fullPath||v.name||v.rawName||'').replace(/^\./,'');}
+export function getTimerRuntimeFields(declaration,scope,liveVariables){const name=String(declaration.name||'').toLowerCase(),scopePrefix=String(scope||'').toLowerCase()+'.';return liveVariables.filter(x=>{const full=getRuntimeName(x).toLowerCase(),leaf=full.split('.').pop();return leaf.startsWith(name+'_')&&(full===leaf||full.startsWith(scopePrefix)||full.endsWith('.'+leaf));});}

@@ -1,0 +1,1 @@
+export function renderPluginChannels({ioMappingData,$,ioEsc}){$('plugin-channel-body').innerHTML=ioMappingData.channels.map(c=>`<tr><td>${ioEsc(c.id)}</td><td>${ioEsc(c.title||c.chan||'')}</td><td>${ioEsc(c.vartype||'—')}</td><td>${ioEsc(c.address||'—')}</td></tr>`).join('')||'<tr><td colspan="4">No channels</td></tr>'; }

@@ -1,0 +1,5 @@
+.value-cell{font-weight:800;color:#b8e4ff}
+.b-true{color:var(--green)}
+.b-false{color:var(--muted)}
+.b-retain{color:#b7a0ff;font-size:9px}
+.var-expand{background:#203650;padding:2px 6px;margin-left:5px}

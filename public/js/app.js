@@ -1,0 +1,250 @@
+import { appState, expandedRuntimeNodes } from './core/state.js';
+import { apiFetch } from './core/api.js';
+import { bindEditorEvents } from './core/events.js';
+import { applyWorkspaceVisibility } from './core/workspace.js';
+import { stripIecComments, splitIecSource, highlightStructuredText } from './editor/syntax.js';
+import { handleEditorKeydown } from './editor/editor.js';
+import { getDefaultValue, parseDeclBuffer } from './editor/declarations.js';
+import { getRuntimeName } from './online/watch-table.js';
+import { createForceActions } from './online/force.js';
+import { updateRuntimeControls } from './online/telemetry.js';
+import { renderTaskControls as renderTaskControlsModule } from './tasks/tasks.js';
+import { renderPluginChannels as renderPluginChannelsModule } from './plugins/plugins.js';
+import { renderIoMappings as renderIoMappingsModule } from './plugins/io-mapping.js';
+import { createTreeNodeMarkup } from './tree/tree.js';
+import { placeTreeContextMenu } from './tree/context-menu.js';
+import { isValidIpv4 } from './controller/controller.js';
+import { startWebSocket } from './online/websocket.js';
+
+
+'use strict';
+let activeProject='',projects=[],files=[],currentFile=null,structure={programs:[],functionBlocks:[],functions:[],globalVariables:[],tasks:[],taskBindings:[]},liveVariables=[],editorMode='offline',sourceParts={},projectDirty=false,controllerConfig={ip:''};
+
+function markProjectDirty(){projectDirty=true;appState.projectDirty=true}
+function toggleRuntimeExpansion(event,summary){event.stopPropagation();const details=summary.closest('details');if(!details)return;const key=details.dataset.expandKey;if(!key)return;if(details.open)expandedRuntimeNodes.delete(key);else expandedRuntimeNodes.add(key)}
+let ioMappingData={mappings:[],channels:[],variables:[],status:[]};
+const $=id=>document.getElementById(id);const ioEsc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function logMsg(s,color='#91a0b8'){$('console').style.color=color;$('console').textContent=s}
+function renderTaskControls(){return renderTaskControlsModule({structure,$,ioEsc})}
+function renderPluginChannels(){return renderPluginChannelsModule({ioMappingData,$,ioEsc})}
+function renderIoMappings(){return renderIoMappingsModule({ioMappingData,$,ioEsc})}
+const {forceVar,writeVar}=createForceActions({apiFetch});
+
+function showTreeNotice(s){logMsg(s)}
+function switchRightTab(name,btn){document.querySelectorAll('.tab-page').forEach(x=>x.classList.remove('active'));document.querySelectorAll('.right-tabs .tab-btn').forEach(x=>x.classList.remove('active'));$('tab-'+name).classList.add('active');btn.classList.add('active')}
+function getSourceParts(){let f=files.find(x=>x.name===currentFile);if(!f)return {header:'',declarations:'',body:'',footer:''};if(!sourceParts[currentFile])sourceParts[currentFile]=splitIecSource(f.content||'');return sourceParts[currentFile]}
+function composeIecSource(){let p=getSourceParts(),body=$('editor').value.trim(),declarations=$('declaration-editor').value.trim();return [p.header,declarations,body,p.footer].filter(x=>x&&x.trim()).join('\n\n')+'\n'}
+function setEditorMode(mode){let online=mode==='online';if(online&&projectDirty){alert('Проект был изменён после последней компиляции. Для перехода в ONLINE необходимо выполнить компиляцию и онлайн-загрузку. Нажмите «Build / Online Change», дождитесь успешного завершения, затем переключитесь в ONLINE.');return}editorMode=mode;let pane=document.querySelector('.declarations');$('mode-offline').classList.toggle('active',!online);$('mode-online').classList.toggle('active',online);pane.classList.toggle('online',online);if(online)renderDeclarations()}
+function parseDeclarations(){let f=files.find(x=>x.name===currentFile);if(!f)return [];let src=stripIecComments(f.content||'');let lines=src.split(/\r?\n/),out=[],block=null,buffer='';for(let line of lines){let trimmed=line.trim();if(!block){let m=trimmed.match(/^(VAR(?:_[A-Z]+)*(?:\s+(?:CONSTANT|RETAIN|NON_RETAIN))*)\b/i);if(m){block=m[1].toUpperCase();buffer=trimmed.slice(m[0].length);if(buffer.trim())buffer+='\n'}continue}if(/^END_VAR\b/i.test(trimmed)){buffer+='\n';parseDeclBuffer(buffer,block,out);buffer='';block=null;continue}buffer+=line+'\n'}if(block&&buffer.trim())parseDeclBuffer(buffer,block,out);return out}
+function activeScope(){let f=files.find(x=>x.name===currentFile);if(!f)return '';let m=(f.content||'').match(/\b(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+([A-Za-z_]\w*)/i);return m?m[1]:f.name.replace(/\.[^.]+$/,'')}
+function getTimerRuntimeFields(declaration,scope){const name=String(declaration.name||'').toLowerCase(),scopePrefix=String(scope||'').toLowerCase()+'.';return liveVariables.filter(x=>{const full=getRuntimeName(x).toLowerCase(),leaf=full.split('.').pop();return leaf.startsWith(name+'_')&&(full===leaf||full.startsWith(scopePrefix)||full.endsWith('.'+leaf))})}
+function renderDeclarations(){let decl=parseDeclarations(),body=$('declaration-body'),scope=activeScope(),rows=[],seen=new Set(),byPath=new Map();for(let v of liveVariables){let n=getRuntimeName(v);byPath.set(n.toLowerCase(),v);byPath.set(n.split('.').pop().toLowerCase(),v)}for(let d of decl){let candidates=[d.name,scope+'.'+d.name];let v=candidates.map(n=>byPath.get(n.toLowerCase())).find(Boolean)||liveVariables.find(x=>getRuntimeName(x).toLowerCase().endsWith('.'+d.name.toLowerCase()));let path=v?getRuntimeName(v):d.name;seen.add(path.toLowerCase());let timerFields=/^(TON|TOF|TP)$/i.test(String(d.type||''))?getTimerRuntimeFields(d,scope):[];for(const child of timerFields)seen.add(getRuntimeName(child).toLowerCase());rows.push(makeDeclarationRow(d,v,timerFields))}for(let v of liveVariables){let path=getRuntimeName(v),lower=path.toLowerCase();if(seen.has(lower))continue;let belongs=!scope||lower.startsWith((scope+'.').toLowerCase())||lower===scope.toLowerCase()||(!path.includes('.')&&decl.length===0);if(!belongs)continue;rows.push(makeDeclarationRow({name:path,type:v.iecType||'?',address:'—',init:'',block:v.varClass||'RUNTIME'},v));seen.add(lower)}$('decl-count').textContent=`${rows.length} variables · ${decl.length} declarations · Runtime`;body.innerHTML=rows.length?rows.join(''):'<tr><td colspan="6" class="hint">В текущем файле нет объявлений VAR и Runtime пока не передал переменные.</td></tr>'}
+function makeDeclarationRow(d,v,timerFields=[]){let type=(v&&v.iecType)||d.type||'?';let value=v?v.value:(d.init||getDefaultValue(type));let isBool=String(type).toUpperCase()==='BOOL';let val=isBool?`<span class="${String(value)==='true'||String(value).toUpperCase()==='TRUE'?'b-true':'b-false'}">${String(value)==='true'||String(value).toUpperCase()==='TRUE'?'TRUE':'FALSE'}</span>`:`<span class="value-cell">${ioEsc(value)}</span>`;let retain=v?.isRetain?'<span class="b-retain"> RETAIN</span>':'';let complex=/\b(TON|TOF|TP|STRUCT|ARRAY)/i.test(type)||(v&&v.value&&typeof v.value==='object');if(complex){let base=v?getRuntimeName(v):activeScope()+'.'+d.name;let baseLower=base.toLowerCase();let children=timerFields.length?timerFields:liveVariables.filter(x=>{let path=getRuntimeName(x).toLowerCase();return path.startsWith(baseLower+'.')});let key=base||d.name;let detail='';if(v&&v.value&&typeof v.value==='object'){detail=Object.entries(v.value).map(([k,val])=>`<tr><td>${ioEsc(k)}</td><td>${ioEsc(val&&typeof val==='object'?JSON.stringify(val):val)}</td></tr>`).join('')}else if(children.length){detail=children.map(x=>{let path=getRuntimeName(x),leaf=path.split('.').pop(),field=leaf.toLowerCase().startsWith((d.name+'_').toLowerCase())?leaf.slice(d.name.length+1):(path.startsWith(base+'.')?path.slice(base.length+1):leaf);return `<tr><td>${ioEsc(field)}</td><td>${ioEsc(x.value)}</td><td>${ioEsc(x.iecType||'')}</td></tr>`}).join('')}let open=expandedRuntimeNodes.has(key)?' open':'';let content=detail?`<table style="min-width:280px"><thead><tr><th>Field</th><th>Current value</th><th>Type</th></tr></thead><tbody>${detail}</tbody></table>`:'<div class="hint" style="padding:8px">Runtime пока не передал внутренние поля этого экземпляра.</div>';val+=` <details data-expand-key="${ioEsc(key)}"${open}><summary class="var-expand" onclick="toggleRuntimeExpansion(event,this)">Раскрыть</summary><div style="padding:6px 0">${content}</div></details>`}let ctl=v&&String(type).toUpperCase()!=='TIME'?`<button class="${v.forced?'warn':''}" onclick='forceVar(${JSON.stringify(v.name)},${JSON.stringify(type)},${JSON.stringify(v.value)},${!!v.forced})'>${v.forced?'UNFORCE':'FORCE'}</button> <button onclick='writeVar(${JSON.stringify(v.name)},${JSON.stringify(type)},${JSON.stringify(v.value)})'>WRITE</button>`:'—';return `<tr><td>${ioEsc(d.name)}${retain}</td><td>${ioEsc(String(d.block||'').replace('VAR_',''))}</td><td>${ioEsc(type)}</td><td>${ioEsc(d.address||'—')}</td><td>${val}</td><td>${ctl}</td></tr>`}
+function syncDeclarationScroll(){let e=$('declaration-editor'),p=$('decl-highlight');p.scrollTop=e.scrollTop;p.scrollLeft=e.scrollLeft}
+function syncEditorScroll(){let e=$('editor'),p=$('editor-highlight');p.scrollTop=e.scrollTop;p.scrollLeft=e.scrollLeft}
+let selectedTreeNode='project',currentWorkspaceKind='editor';
+const TREE_CATEGORIES=[
+  {id:'fb',label:'FB',icon:'▣',title:'Function Blocks'},
+  {id:'prg',label:'PRG',icon:'▤',title:'Programs'},
+  {id:'gvl',label:'GVL',icon:'▦',title:'Global Variables'},
+  {id:'tasks',label:'Tasks',icon:'☷',title:'Tasks'},
+  {id:'plugins',label:'Plugins',icon:'🔌',title:'Plugins'},
+  {id:'functions',label:'Functions',icon:'ƒ',title:'Functions'},
+  {id:'library',label:'Library',icon:'▧',title:'Library'}
+];
+function treeNode(id,label,icon,depth=0,active=false,meta=''){return createTreeNodeMarkup({id,label,icon,depth,active,meta,ioEsc})}
+function renderTree(){
+  const project=activeProject||'Project';
+  const controllerLabel=controllerConfig.ip||location.hostname||'localhost';
+  let html=`<div class="tree-root">${treeNode('project',project,'📁',0,selectedTreeNode==='project')}</div>`;
+  html+=`<div class="tree-controller">${treeNode('controller',controllerLabel,'▣',1,selectedTreeNode==='controller','PLC')}</div><div class="tree-children">`;
+  const categories={
+    fb:structure.functionBlocks||[],
+    prg:structure.programs||[],
+    functions:structure.functions||[],
+    gvl:(structure.globalVariables&&structure.globalVariables.length?structure.globalVariables:files.filter(f=>/\.gvl$/i.test(f.name)||/^GVL_.+\.st$/i.test(f.name)).map(f=>({name:f.name.replace(/\.(gvl|st)$/i,''),file:f.name})))
+  };
+  for(const c of TREE_CATEGORIES){
+    const arr=categories[c.id]||[];
+    const count=c.id==='tasks'?(structure.tasks||[]).length:c.id==='plugins'?new Set((ioMappingData.channels||[]).map(x=>x.plugin||x.pluginName).filter(Boolean)).size:c.id==='library'?'IEC':arr.length;
+    html+=`<div class="tree-category">${treeNode('cat:'+c.id,c.label,c.icon,2,selectedTreeNode==='cat:'+c.id,typeof count==='number'?String(count):count)}</div>`;
+    if(c.id==='tasks'){
+      for(const t of structure.tasks||[])html+=`<div class="tree-children">${treeNode('task:'+t.name,t.name,'◷',3,selectedTreeNode==='task:'+t.name)}</div>`;
+      if(!(structure.tasks||[]).length)html+=`<div class="tree-empty">Нет задач в CONFIGURATION</div>`;
+    }else if(c.id==='plugins'){
+      const names=[...new Set((ioMappingData.channels||[]).map(x=>x.plugin||x.pluginName).filter(Boolean))];
+      if(names.length)for(const n of names)html+=`<div class="tree-children">${treeNode('plugin:'+n,n,'↔',3,selectedTreeNode==='plugin:'+n)}</div>`;
+      else html+=`<div class="tree-empty">I/O plugins</div>`;
+    }else if(c.id==='library'){
+      html+=`<div class="tree-children">${treeNode('library:iec','IEC Standard Library','▧',3,selectedTreeNode==='library:iec')}</div>`;
+    }else{
+      for(const obj of arr){
+        const name=obj.name||obj.gvlName||obj.file;
+        const file=obj.file||obj.fileName||name;
+        const id=c.id==='gvl'?'file:'+file:`pou:${c.id}:${name}`;
+        html+=`<div class="tree-children">${treeNode(id,name,c.id==='fb'?'▣':c.id==='gvl'?'▦':c.id==='functions'?'ƒ':'▤',3,selectedTreeNode===id)}</div>`;
+      }
+      if(!arr.length)html+=`<div class="tree-empty">Нет объектов</div>`;
+    }
+  }
+  html+='</div>';$('project-tree').innerHTML=html;const projectLabel=$('tree-project-label');if(projectLabel)projectLabel.textContent=project;
+}
+function findPou(type,name){const key=String(name||'').toLowerCase();const list=type==='fb'?structure.functionBlocks:type==='functions'?structure.functions:structure.programs;return (list||[]).find(x=>String(x.name||'').toLowerCase()===key)}
+function selectPou(type,name){const obj=findPou(type,name);if(!obj){logMsg(`Объект ${name} не найден в структуре проекта`,'#ff6b78');return}const file=obj.file||obj.fileName;if(!file){logMsg(`Для ${name} сервер не вернул имя исходного файла`,'#ff6b78');return}selectFile(file);selectedTreeNode=`pou:${type}:${name}`;renderTree()}
+function selectTreeNode(id){
+  selectedTreeNode=id;hideTreeMenu();
+  if(id.startsWith('file:')){selectFile(id.slice(5));return}
+  if(id.startsWith('pou:')){const [,type,...parts]=id.split(':');selectPou(type,parts.join(':'));return}
+  if(id.startsWith('task:')){currentWorkspaceKind='task';showObjectWorkspace('task',id.slice(5));renderTree();return}
+  if(id.startsWith('plugin:')){currentWorkspaceKind='plugin';showObjectWorkspace('plugin',id.slice(7));renderTree();return}
+  if(id.startsWith('cat:')){let kind=id.slice(4);currentWorkspaceKind=kind;showObjectWorkspace(kind);renderTree();return}
+  if(id.startsWith('library:')){currentWorkspaceKind='library';showObjectWorkspace('library');renderTree();return}
+  if(id==='controller'){currentWorkspaceKind='controller';showObjectWorkspace('controller');renderTree();return}
+  currentWorkspaceKind='project';showObjectWorkspace('project');renderTree();
+}
+function hideTreeMenu(){let m=$('tree-context-menu');if(m)m.hidden=true}
+function openTreeMenu(event,nodeId){
+  event.preventDefault();event.stopPropagation();selectedTreeNode=nodeId;renderTree();
+  const menu=$('tree-context-menu'),items=[];
+  const addPou=(type,label)=>items.push(['＋ Создать '+label,()=>createTreeObject(type)]);
+  const category=nodeId.startsWith('cat:')?nodeId.slice(4):'';
+  if(nodeId==='project'||nodeId==='controller'){
+    addPou('PROGRAM','PROGRAM');addPou('FUNCTION_BLOCK','FUNCTION_BLOCK');addPou('FUNCTION','FUNCTION');items.push(['＋ Создать GVL',()=>createTreeObject('GVL')]);
+    items.push(['Настроить Tasks',()=>selectTreeNode('cat:tasks')],['Настроить Plugins / I/O',()=>selectTreeNode('cat:plugins')]);
+  }else if(category==='prg')addPou('PROGRAM','PROGRAM');
+  else if(category==='fb')addPou('FUNCTION_BLOCK','FUNCTION_BLOCK');
+  else if(category==='functions')addPou('FUNCTION','FUNCTION');
+  else if(category==='gvl')items.push(['＋ Создать GVL',()=>createTreeObject('GVL')]);
+  else if(category==='tasks')items.push(['Настроить задачи',()=>selectTreeNode('cat:tasks')]);
+  else if(category==='plugins')items.push(['Настроить каналы и I/O Mapping',()=>selectTreeNode('cat:plugins')]);
+  else if(category==='library')items.push(['Открыть библиотеку IEC',()=>selectTreeNode('library:iec')]);
+  else if(nodeId.startsWith('pou:')){
+    const [,type,...parts]=nodeId.split(':'),name=parts.join(':');
+    items.push(['Открыть',()=>selectTreeNode(nodeId)]);
+    const obj=findPou(type,name);if(obj?.file)items.push(['Удалить объект',()=>{currentFile=obj.file;deleteCurrentFile()}]);
+  }  else if(nodeId.startsWith('file:')){
+    const fileName=nodeId.slice(5),file=files.find(f=>f.name===fileName),content=file?.content||'';
+    if(/\bPROGRAM\b/i.test(content))addPou('PROGRAM','PROGRAM');
+    else if(/\bFUNCTION_BLOCK\b/i.test(content))addPou('FUNCTION_BLOCK','FUNCTION_BLOCK');
+    else if(/\bFUNCTION\s+/i.test(content))addPou('FUNCTION','FUNCTION');
+    else if(isGvlFile(fileName))items.push(['＋ Создать GVL',()=>createTreeObject('GVL')]);
+    items.push(['Открыть',()=>selectTreeNode(nodeId)],['Удалить объект',()=>{currentFile=fileName;deleteCurrentFile()}]);
+  }else if(nodeId.startsWith('task:'))items.push(['Настроить Task',()=>selectTreeNode(nodeId)]);
+  else if(nodeId.startsWith('plugin:'))items.push(['Настроить Plugin',()=>selectTreeNode(nodeId)]);
+  if(!items.length)items.push(['Открыть',()=>selectTreeNode(nodeId)]);
+  menu.innerHTML=items.map((x,i)=>`<button onclick="runTreeMenuAction(${i})">${ioEsc(x[0])}</button>`).join('')+(nodeId==='project'?'<div class="menu-sep"></div><button onclick="exportProjectZip();hideTreeMenu()">Экспорт проекта ZIP</button>':'');
+  window._treeMenuActions=items.map(x=>x[1]);menu.hidden=false;
+  placeTreeContextMenu(menu,event);
+}
+
+function runTreeMenuAction(i){let fn=window._treeMenuActions?.[i];hideTreeMenu();if(fn)fn()}
+document.addEventListener('click',e=>{if(!e.target.closest('#tree-context-menu'))hideTreeMenu()});
+async function createTreeObject(type){
+  const labels={PROGRAM:'PROGRAM',FUNCTION_BLOCK:'FUNCTION_BLOCK',FUNCTION:'FUNCTION',GVL:'GVL'};
+  if(!labels[type])return;
+  let name=prompt(`Имя нового ${labels[type]}:`);if(!name)return;name=name.trim();
+  if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))return alert('Имя должно начинаться с латинской буквы или _ и содержать только буквы, цифры и _.');
+  saveCurrentToMemory();
+  try{
+    const url=type==='GVL'?'/api/gvl/create':'/api/pou/create';
+    const body=type==='GVL'?{name}:{pouType:type,pouLang:'ST',name,returnType:'REAL',bindTask:false};
+    const r=await apiFetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||`HTTP ${r.status}: не удалось создать объект`);
+    markProjectDirty();
+    if(!d.fileName)throw Error('Сервер создал ответ без fileName. Обновите список файлов и проверьте результат.');
+    currentFile=d.fileName;sourceParts[currentFile]=null;
+    await loadFiles();selectedTreeNode='file:'+currentFile;currentWorkspaceKind='editor';renderTree();selectFile(currentFile);
+    logMsg(`Создан ${type}: ${name}`,'#42d392');
+  }catch(e){alert(e.message)}
+}
+
+function showEditorWorkspace(){applyWorkspaceVisibility('editor');currentWorkspaceKind='editor'}
+function showObjectWorkspace(kind,name=''){
+  currentWorkspaceKind=kind;applyWorkspaceVisibility('object');let w=$('object-workspace');
+  const card=(title,body)=>`<div class="workspace-card"><h3>${title}</h3>${body}</div>`;
+  if(kind==='project'){
+    w.innerHTML=`<div class="workspace-title">${ioEsc(activeProject||'Project')}</div><div class="workspace-subtitle">Обзор проекта IEC 61131-3</div><div class="workspace-grid">${card('Объекты',`<strong>${files.length}</strong><p class="hint">Файлов исходного кода в проекте</p>`)}${card('Контроллер',`<strong>${ioEsc(controllerConfig.ip||'IP не задан')}</strong><p class="hint">Адрес целевого PLC</p>`)}${card('Runtime',`<strong id="workspace-runtime-state">—</strong><p class="hint">Состояние будет обновляться по телеметрии</p>`)}</div><div class="workspace-actions"><button class="info" onclick="createTreeObject('PROGRAM')">＋ PROGRAM</button><button onclick="createTreeObject('FUNCTION_BLOCK')">＋ FB</button><button onclick="createTreeObject('GVL')">＋ GVL</button></div>`;
+  }else if(kind==='controller'){
+    w.innerHTML=`<div class="workspace-title">Контроллер</div><div class="workspace-subtitle">Параметры целевого PLC и состояние Runtime</div><div class="workspace-card"><h3>Сетевой адрес контроллера</h3><div class="workspace-field"><label>IP address</label><input id="controller-ip-input" value="${ioEsc(controllerConfig.ip||'')}" placeholder="192.168.1.10"></div><button class="primary" onclick="saveControllerConfig()">Сохранить адрес</button><p class="hint">IP используется как параметр проекта. Сам WebSocket Runtime по-прежнему подключается к серверу SoftPLC.</p></div><div class="workspace-grid" style="margin-top:12px">${card('Подключение',`<strong id="workspace-connection">WebSocket</strong><p class="hint">Состояние соединения отображается в верхней панели.</p>`)}${card('Цикл PLC',`<strong id="workspace-scan">—</strong><p class="hint">Последнее время сканирования</p>`)}</div><div class="workspace-note">Сетевые драйверы и I/O операции выполняются вне нативного PLC scan thread. Runtime применяет входной снимок на границе цикла и публикует выходной снимок после сканирования.</div>`;
+  }else if(kind==='task'||kind==='tasks'){
+    let tasks=structure.tasks||[],programs=structure.programs||[],taskNames=tasks.map(t=>t.name);let selected=name||taskNames[0]||'MainTask';
+    w.innerHTML=`<div class="workspace-title">${kind==='task'?'Task: '+ioEsc(selected):'Tasks'}</div><div class="workspace-subtitle">Настройка привязки PROGRAM к задаче контроллера</div><div class="workspace-card"><h3>Назначение программы</h3><div class="workspace-field"><label>Task</label><select id="workspace-task-select">${(taskNames.length?taskNames:[selected]).map(t=>`<option ${t===selected?'selected':''}>${ioEsc(t)}</option>`).join('')}</select></div><div class="workspace-field"><label>PROGRAM</label><select id="workspace-program-select">${programs.map(p=>`<option value="${ioEsc(p.name)}">${ioEsc(p.name)}</option>`).join('')||'<option value="">Нет доступных PROGRAM</option>'}</select></div><button class="primary" onclick="bindWorkspaceTaskProgram()" ${programs.length?'':'disabled'}>Назначить PROGRAM</button></div><div class="workspace-note">Состав и параметры Task берутся из CONFIGURATION проекта. Здесь используется существующий серверный API назначения PROGRAM; создание новой декларации TASK пока выполняется через IEC CONFIGURATION.</div><div class="workspace-card" style="margin-top:12px"><h3>Назначенные PROGRAM для ${ioEsc(selected)}</h3>${(structure.taskBindings||[]).filter(b=>String(b.taskName||'').toLowerCase()===String(selected).toLowerCase()).map(b=>`<div style="padding:5px 0;border-bottom:1px solid var(--line)">${ioEsc(b.programName)} <span class="hint">(${ioEsc(b.instanceName||'instance')})</span></div>`).join('')||'<span class="hint">Нет назначенных PROGRAM или сервер пока не передаёт связи.</span>'}</div><div class="workspace-card" style="margin-top:12px"><h3>Обнаруженные задачи</h3>${tasks.map(t=>`<div style="padding:6px 0;border-bottom:1px solid var(--line)"><b>${ioEsc(t.name)}</b><div class="hint">${ioEsc(t.params||'Параметры не переданы')}</div></div>`).join('')||'<span class="hint">Tasks не найдены в CONFIGURATION.</span>'}</div>`;
+  }else if(kind==='plugin'||kind==='plugins'){
+    let channels=ioMappingData.channels||[],maps=ioMappingData.mappings||[];
+    w.innerHTML=`<div class="workspace-title">${kind==='plugin'?'Plugin: '+ioEsc(name):'Plugins'}</div><div class="workspace-subtitle">Каналы драйверов и отображение в общую память IEC</div><div class="workspace-grid">${card('Каналы',`<strong>${channels.length}</strong><p class="hint">Обнаруженные каналы плагинов</p>`)}${card('I/O Mapping',`<strong>${maps.length}</strong><p class="hint">Связи Channel → IEC variable</p>`)}${card('Активные связи',`<strong>${maps.filter(m=>m.enabled!==false).length}</strong><p class="hint">Включённые маппинги</p>`)}</div><div class="workspace-actions"><button class="primary" onclick="switchRightTab('channels',document.querySelector('.right-tabs .tab-btn:nth-child(3)'))">Открыть конфигуратор I/O Mapping</button><button onclick="refreshIoMappings()">Обновить каналы</button></div><div class="workspace-card" style="margin-top:12px"><h3>Каналы</h3><table class="workspace-table"><thead><tr><th>ID</th><th>Название</th><th>Тип</th><th>Адрес</th></tr></thead><tbody>${channels.map(c=>`<tr><td>${ioEsc(c.id)}</td><td>${ioEsc(c.title||c.chan||'')}</td><td>${ioEsc(c.vartype||'—')}</td><td>${ioEsc(c.address||'—')}</td></tr>`).join('')||'<tr><td colspan="4" class="hint">Runtime пока не сообщил каналы. Состав каналов определяется подключённым Plugin Host.</td></tr>'}</tbody></table></div><div class="workspace-note">Маппинг направляет данные каналов через I/O Manager в GVL / Process Image. FB и PRG обращаются к этим переменным как к обычным глобальным IEC-переменным. Качество данных, HOLD / SAFE_VALUE и таймауты настраиваются в конфигураторе справа.</div>`;
+  }else if(kind==='library'){
+    w.innerHTML=`<div class="workspace-title">Library</div><div class="workspace-subtitle">IEC Standard Library и типы проекта</div><div class="workspace-grid">${card('Стандартные FB',`<p>TON · TOF · TP · CTU · CTD · CTUD · R_TRIG · F_TRIG · SR · RS</p>`)}${card('Математика',`<p>ABS · SQRT · LN · LOG · EXP · SIN · COS · TAN</p>`)}${card('Пользовательские типы',`<p class="hint">TYPE / STRUCT / ENUM объявляются в исходных IEC-файлах проекта.</p>`)}</div><div class="workspace-note">Это справочная панель. Добавление и редактирование пользовательских TYPE будет подключено к файловой модели проекта отдельным этапом.</div>`;
+  }else{
+    let category=TREE_CATEGORIES.find(c=>c.id===kind),arr=files.filter(f=>kind==='fb'?/\bFUNCTION_BLOCK\b/i.test(f.content||''):kind==='prg'?/\bPROGRAM\b/i.test(f.content||''):kind==='gvl'?isGvlFile(f.name):kind==='functions'?/\bFUNCTION\s+/i.test(f.content||'')&&!/\bFUNCTION_BLOCK\b/i.test(f.content||''):false);
+    w.innerHTML=`<div class="workspace-title">${category?.title||kind}</div><div class="workspace-subtitle">Объекты категории ${ioEsc(category?.label||kind)}</div><div class="workspace-actions">${kind==='prg'?'<button class="info" onclick="createTreeObject(\'PROGRAM\')">＋ Создать PROGRAM</button>':kind==='fb'?'<button class="info" onclick="createTreeObject(\'FUNCTION_BLOCK\')">＋ Создать FB</button>':kind==='functions'?'<button class="info" onclick="createTreeObject(\'FUNCTION\')">＋ Создать FUNCTION</button>':kind==='gvl'?'<button class="info" onclick="createTreeObject(\'GVL\')">＋ Создать GVL</button>':''}</div><div class="workspace-card" style="margin-top:12px"><h3>Состав</h3>${arr.map(f=>`<div class="tree-node" onclick="selectTreeNode(${ioEsc(JSON.stringify('file:'+f.name))})">${ioEsc(f.name)}</div>`).join('')||'<div class="hint">В этой категории пока нет объектов.</div>'}</div>`;
+  }
+  let status=$('connection-status');if(status)$('workspace-connection')&&($('workspace-connection').textContent=$('connection-label').textContent);let scan=$('rt-last-scan');if(scan&&$('workspace-scan'))$('workspace-scan').textContent=scan.textContent;
+}
+async function bindWorkspaceTaskProgram(){let task=$('workspace-task-select')?.value,program=$('workspace-program-select')?.value;if(!task||!program)return alert('Выберите Task и PROGRAM');let r=await apiFetch('/api/task/bind',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({taskName:task,programName:program})}),d=await r.json();if(!d.ok)return alert(d.error||'Не удалось назначить PROGRAM');markProjectDirty();logMsg(`PROGRAM ${program} назначен в ${task}`,'#42d392');await loadFiles();showObjectWorkspace('task',task)}
+function isGvlFile(n){return /\.gvl$/i.test(n)||/^GVL_.+\.st$/i.test(n)}
+function renderEditor(){
+  const f=files.find(x=>x.name===currentFile);
+  if(!currentFile||!f){$('current-file-label').textContent='—';$('declaration-editor').value='';$('editor').value='';highlightStructuredText($('editor').value,$('editor-highlight'),'code');highlightStructuredText($('declaration-editor').value,$('decl-highlight'),'declarations');renderDeclarations();return}
+  if(!sourceParts[currentFile])sourceParts[currentFile]=splitIecSource(f.content||'');
+  const parts=sourceParts[currentFile];
+  $('current-file-label').textContent=currentFile.replace(/\.[^.]+$/,'');
+  $('declaration-editor').value=parts.declarations||'';$('editor').value=parts.body||'';
+  highlightStructuredText($('editor').value,$('editor-highlight'),'code');highlightStructuredText($('declaration-editor').value,$('decl-highlight'),'declarations');renderDeclarations();
+  document.querySelector('.declarations').classList.toggle('online',editorMode==='online');
+  $('code-wrap').style.display='';
+}
+
+function saveCurrentToMemory(){let f=files.find(x=>x.name===currentFile);if(f){f.content=composeIecSource();sourceParts[currentFile]=splitIecSource(f.content)}}
+function selectFile(name){if(!files.some(f=>f.name===name)){logMsg(`Файл ${name} не найден в /api/files`,'#ff6b78');return}if(currentFile&&currentFile!==name)saveCurrentToMemory();currentFile=name;selectedTreeNode='file:'+name;showEditorWorkspace();renderTree();renderEditor()}
+async function loadFiles(){
+  const r=await apiFetch('/api/files'),d=await r.json();if(!r.ok)throw Error(d.error||`/api/files HTTP ${r.status}`);
+  const incoming=d.files||[];files=incoming;structure=d.structure||{programs:[],tasks:[]};
+  for(const f of files)if(!(f.name in sourceParts))sourceParts[f.name]=splitIecSource(f.content||'');
+  for(const key of Object.keys(sourceParts))if(!files.some(f=>f.name===key))delete sourceParts[key];
+  if(!currentFile||!files.some(f=>f.name===currentFile)){
+    const st=files.filter(f=>/\.(st|gvl)$/i.test(f.name));currentFile=st.find(f=>/main|prg/i.test(f.name))?.name||st[0]?.name||files[0]?.name||null;
+  }
+  renderTree();renderTaskControls();
+  if(selectedTreeNode.startsWith('file:')||selectedTreeNode.startsWith('pou:')){if(currentFile){showEditorWorkspace();renderEditor()}}else if(currentWorkspaceKind==='editor'&&currentFile){selectedTreeNode='file:'+currentFile;showEditorWorkspace();renderTree();renderEditor()}else if(currentWorkspaceKind!=='editor'){showObjectWorkspace(currentWorkspaceKind);renderTree()}else{showObjectWorkspace('project')}
+}
+
+async function loadControllerConfig(){try{const r=await apiFetch('/api/controller');if(!r.ok)return;const d=await r.json();controllerConfig={ip:String(d.ip||'')};}catch(_){controllerConfig={ip:''}}}
+async function saveControllerConfig(){const ip=$('controller-ip-input')?.value.trim()||'';if(ip&&!isValidIpv4(ip))return alert('Введите IPv4 адрес контроллера');const r=await apiFetch('/api/controller',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ip})});const d=await r.json();if(!r.ok||!d.ok)return alert(d.error||'Не удалось сохранить IP');controllerConfig={ip:d.ip||ip};renderTree();showObjectWorkspace('controller');logMsg('IP контроллера сохранён в конфигурации проекта','#42d392')}
+async function loadProjects(){let r=await apiFetch('/api/projects'),d=await r.json();projectDirty=false;appState.projectDirty=false;sourceParts={};currentWorkspaceKind='project';selectedTreeNode='project';activeProject=d.activeProject;projects=d.projects||[];$('project-select').innerHTML=projects.map(p=>`<option ${p===activeProject?'selected':''}>${ioEsc(p)}</option>`).join('');await loadControllerConfig();await loadFiles();await refreshIoMappings();if(currentWorkspaceKind==='project')showObjectWorkspace('project')}
+async function createProject(){let name=prompt('Имя проекта');if(!name)return;let r=await apiFetch('/api/projects/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})}),d=await r.json();if(!d.ok)return alert(d.error);currentFile=null;await loadProjects()}
+async function selectProject(name){let r=await apiFetch('/api/projects/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})}),d=await r.json();if(!d.ok)return alert(d.error);currentFile=null;await loadProjects();logMsg(d.compileError||`Выбран проект ${name}`,d.compileError?'#ff6b78':'#42d392')}
+async function deleteProject(){if(!confirm(`Удалить проект ${activeProject}?`))return;let r=await apiFetch(`/api/projects?name=${encodeURIComponent(activeProject)}`,{method:'DELETE'}),d=await r.json();if(!d.ok)return alert(d.error);currentFile=null;await loadProjects()}
+function exportProjectZip(){location.href=`/api/projects/export?name=${encodeURIComponent(activeProject)}`}
+async function importProjectZip(e){let f=e.target.files[0];e.target.value='';if(!f)return;let r=await apiFetch(`/api/projects/import?name=${encodeURIComponent(f.name.replace(/\.zip$/i,''))}`,{method:'POST',headers:{'Content-Type':'application/zip'},body:await f.arrayBuffer()}),d=await r.json();if(!d.ok)return alert(d.error);currentFile=null;await loadProjects()}
+async function createPou(){let pouType=$('new-pou-type').value,name=$('new-pou-name').value.trim();if(!name)return alert('Введите имя POU');saveCurrentToMemory();let r=await apiFetch('/api/pou/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pouType,pouLang:'ST',name,returnType:'REAL',bindTask:false})}),d=await r.json();if(!d.ok)return alert(d.error);markProjectDirty();currentFile=d.fileName;await loadFiles();logMsg(`Создан ${pouType}: ${name}`,'#42d392')}
+async function createGvl(){let name=$('new-gvl-name').value.trim();if(!name)return alert('Введите имя GVL');let r=await apiFetch('/api/gvl/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})}),d=await r.json();if(!d.ok)return alert(d.error);markProjectDirty();currentFile=d.fileName;await loadFiles()}
+async function bindExistingPrg(){let r=await apiFetch('/api/task/bind',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({taskName:$('task-target-name').value,programName:$('task-prg-select').value})}),d=await r.json();if(!d.ok)return alert(d.error);markProjectDirty();await loadFiles()}
+async function deleteCurrentFile(){if(!currentFile||!confirm(`Удалить ${currentFile}?`))return;await apiFetch(`/api/files?name=${encodeURIComponent(currentFile)}`,{method:'DELETE'});markProjectDirty();currentFile=null;await loadFiles()}
+async function compileAndReload(){saveCurrentToMemory();for(let f of files){let r=await apiFetch('/api/files',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(f)});if(!r.ok)throw new Error(`Save ${f.name}: HTTP ${r.status}`)}logMsg('Сохранение файлов и запуск компилятора…','#65b8ff');let r=await apiFetch('/api/compile',{method:'POST'}),d=await r.json();if(d.ok){projectDirty=false;appState.projectDirty=false;sourceParts={};await loadFiles();await refreshIoMappings();logMsg('[OK] Компиляция и онлайн-загрузка завершены. '+(d.log||'Compile complete'),'#42d392')}else logMsg('[ОШИБКА КОМПИЛЯЦИИ]\n'+d.error,'#ff6b78')}
+async function runtimeAction(action){let r=await apiFetch('/api/runtime',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})}),d=await r.json();if(!d.ok)return logMsg(d.error,'#ff6b78');if(typeof d.isRunning==='boolean')updateRuntimeControls(d.isRunning,!!d.isPaused);logMsg(`Runtime: ${action}`,'#65b8ff')}
+async function sysAction(action){let r=await apiFetch('/api/system',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})});let d=await r.json();if(!d.ok)logMsg(d.error,'#ff6b78')}
+async function refreshIoMappings(){try{let r=await apiFetch('/api/io-mappings'),d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||r.status);ioMappingData={mappings:d.mappings||[],channels:d.channels||[],variables:d.variables||[],status:d.status||[]};renderIoMappings();renderPluginChannels()}catch(e){$('io-mapping-status').textContent='I/O Mapping: '+e.message}}
+function addIoMapping(){let c=ioMappingData.channels[0],v=ioMappingData.variables.find(x=>x.direction==='input')||ioMappingData.variables[0];ioMappingData.mappings.push({channelId:c?String(c.id):'',variable:v?(v.fullPath||v.name):'',direction:'input',scale:1,offset:0,quality:{timeoutMs:2000,onBad:'HOLD',safeValue:0},enabled:true});renderIoMappings()}
+async function saveIoMappings(){let rows=[...document.querySelectorAll('#io-mapping-rows [data-io-index]')],mappings=rows.map(row=>{let old=ioMappingData.mappings[Number(row.dataset.ioIndex)]||{};return {...old,channelId:row.querySelector('.io-channel').value,variable:row.querySelector('.io-variable').value,direction:row.querySelector('.io-direction').value,scale:Number(row.querySelector('.io-scale').value),offset:Number(row.querySelector('.io-offset').value),quality:{...(old.quality||{}),onBad:row.querySelector('.io-onbad').value},enabled:row.querySelector('.io-enabled').checked}});let r=await apiFetch('/api/io-mappings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mappings})}),d=await r.json();if(!d.ok)return alert(d.error||'Save mapping failed');ioMappingData.mappings=mappings;ioMappingData.status=d.status||[];renderIoMappings();logMsg('I/O Mapping сохранён','#42d392')}
+
+function handleRuntimeMessage(d){
+  const {isRunning,isPaused,telemetry,variables,plugin,ioMappings}=d;
+  liveVariables=Array.isArray(variables)?variables:[];
+  renderDeclarations();updateRuntimeControls(!!isRunning,!!isPaused);
+  let wr=$('workspace-runtime-state');if(wr)wr.textContent=!isRunning?'STOPPED':isPaused?'PAUSED':'RUNNING';
+  if(plugin)$('io-plugin-state').textContent=plugin.state||'unknown';
+  if(Array.isArray(ioMappings)){ioMappingData.status=ioMappings;renderIoMappings()}
+  if(telemetry){$('t-seq').textContent=telemetry.tickSeq??0;$('t-scan').textContent=(telemetry.lastScanUs??0)+' µs';$('t-cpu').textContent=(telemetry.cpuLoadPct??0)+'%';$('t-jit').textContent=(telemetry.lastJitterUs??0)+' µs';$('t-ovr').textContent=telemetry.overrunCount??0;$('rt-target').textContent=(telemetry.targetCycleUs??0)+' µs';$('rt-last-scan').textContent=(telemetry.lastScanUs??0)+' µs';$('rt-max-scan').textContent=(telemetry.maxScanUs??0)+' µs';$('rt-jitter').textContent=(telemetry.lastJitterUs??0)+' µs';$('rt-overruns').textContent=telemetry.overrunCount??0}
+}
+bindEditorEvents({$,handleEditorKeydown,markProjectDirty,saveCurrentToMemory,renderDeclarations,syncEditorScroll,syncDeclarationScroll,highlightStructuredText});
+
+startWebSocket({onMessage:handleRuntimeMessage});
+
+Object.assign(window,{
+  selectProject,createProject,exportProjectZip,importProjectZip,setEditorMode,deleteCurrentFile,compileAndReload,
+  switchRightTab,runtimeAction,sysAction,saveIoMappings,addIoMapping,selectTreeNode,openTreeMenu,runTreeMenuAction,
+  hideTreeMenu,createTreeObject,saveControllerConfig,bindWorkspaceTaskProgram,refreshIoMappings,toggleRuntimeExpansion,
+  forceVar,writeVar,createPou,createGvl,bindExistingPrg,deleteProject,selectFile
+});
+
+loadProjects().then(()=>{if(!currentFile)selectTreeNode('project')}).catch(e=>logMsg('Ошибка загрузки проекта: '+e.message,'#ff6b78'));
