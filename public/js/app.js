@@ -91,7 +91,70 @@ function renderTree(){
 }
 function findPou(type,name){const key=String(name||'').toLowerCase();const list=type==='fb'?structure.functionBlocks:type==='functions'?structure.functions:structure.programs;return (list||[]).find(x=>String(x.name||'').toLowerCase()===key)}
 function selectPou(type,name){const obj=findPou(type,name);if(!obj){logMsg(`Объект ${name} не найден в структуре проекта`,'#ff6b78');return}const file=obj.file||obj.fileName;if(!file){logMsg(`Для ${name} сервер не вернул имя исходного файла`,'#ff6b78');return}selectFile(file);selectedTreeNode=`pou:${type}:${name}`;renderTree()}
+
+// Multi-document tabs: one tab per opened POU/GVL/task/plugin/configuration node.
+const openWorkspaceTabs = [];
+let activeWorkspaceTabId = null;
+function workspaceTabTitle(id) {
+  if (id.startsWith('file:')) return id.slice(5).replace(/\.[^.]+$/,'');
+  if (id.startsWith('pou:')) return id.split(':').slice(2).join(':');
+  if (id.startsWith('task:')) return `Task ${id.slice(5)}`;
+  if (id.startsWith('plugin:')) return `Plugin ${id.slice(7)}`;
+  if (id.startsWith('cat:')) {
+    const labels={prg:'PROGRAM',fb:'FUNCTION_BLOCK',functions:'FUNCTION',gvl:'GVL',tasks:'Tasks',plugins:'Plugins',library:'Library'};
+    return labels[id.slice(4)]||id.slice(4);
+  }
+  if (id==='controller') return 'Controller';
+  if (id==='project') return activeProject||'Project';
+  if (id==='library:iec') return 'IEC Library';
+  return id;
+}
+function renderWorkspaceTabs() {
+  const host=$('workspace-tabs'); if(!host)return;
+  if(!openWorkspaceTabs.length){host.innerHTML='<div class="workspace-tabs-empty">Открой объект в дереве проекта</div>';return;}
+  host.innerHTML=openWorkspaceTabs.map(t=>`<button class="workspace-tab ${t.id===activeWorkspaceTabId?'active':''}" role="tab" aria-selected="${t.id===activeWorkspaceTabId}" data-workspace-tab="${ioEsc(t.id)}"><span class="tab-icon">${t.icon||'▤'}</span><span class="tab-label">${ioEsc(t.title)}</span><span class="tab-close" role="button" aria-label="Закрыть вкладку" data-close-tab="${ioEsc(t.id)}">×</span></button>`).join('');
+}
+function addWorkspaceTab(id) {
+  // A POU and its backing source file are the same document tab.
+  if(id.startsWith('pou:')) {
+    const [,type,...parts]=id.split(':');
+    const obj=findPou(type,parts.join(':'));
+    const file=obj?.file||obj?.fileName;
+    if(file) id='file:'+file;
+  }
+  if(!openWorkspaceTabs.some(t=>t.id===id)) {
+    const icon=id.startsWith('task:')?'◷':id.startsWith('plugin:')?'↔':id==='controller'?'▣':id.startsWith('cat:')?'▤':'▤';
+    openWorkspaceTabs.push({id,title:workspaceTabTitle(id),icon});
+  }
+  activeWorkspaceTabId=id;
+  renderWorkspaceTabs();
+}
+function closeWorkspaceTab(id) {
+  const index=openWorkspaceTabs.findIndex(t=>t.id===id);
+  if(index<0)return;
+  const wasActive=activeWorkspaceTabId===id;
+  openWorkspaceTabs.splice(index,1);
+  if(wasActive) {
+    const next=openWorkspaceTabs[Math.min(index,openWorkspaceTabs.length-1)]||openWorkspaceTabs[openWorkspaceTabs.length-1];
+    if(next){activeWorkspaceTabId=next.id;selectTreeNode(next.id);return;}
+    activeWorkspaceTabId=null;
+    currentFile=null; currentWorkspaceKind='project'; selectedTreeNode='project';
+    showObjectWorkspace('project'); renderTree();
+  }
+  renderWorkspaceTabs();
+}
+function bindWorkspaceTabEvents() {
+  const host=$('workspace-tabs'); if(!host)return;
+  host.addEventListener('click',event=>{
+    const close=event.target.closest('[data-close-tab]');
+    if(close){event.stopPropagation();closeWorkspaceTab(close.dataset.closeTab);return;}
+    const tab=event.target.closest('[data-workspace-tab]');
+    if(tab)selectTreeNode(tab.dataset.workspaceTab);
+  });
+}
+
 function selectTreeNode(id){
+  addWorkspaceTab(id);
   selectedTreeNode=id;hideTreeMenu();
   if(id.startsWith('file:')){selectFile(id.slice(5));return}
   if(id.startsWith('pou:')){const [,type,...parts]=id.split(':');selectPou(type,parts.join(':'));return}
@@ -195,7 +258,7 @@ function renderEditor(){
 }
 
 function saveCurrentToMemory(){let f=files.find(x=>x.name===currentFile);if(f){f.content=composeIecSource();sourceParts[currentFile]=splitIecSource(f.content)}}
-function selectFile(name){if(!files.some(f=>f.name===name)){logMsg(`Файл ${name} не найден в /api/files`,'#ff6b78');return}if(currentFile&&currentFile!==name)saveCurrentToMemory();currentFile=name;selectedTreeNode='file:'+name;showEditorWorkspace();renderTree();renderEditor()}
+function selectFile(name){addWorkspaceTab('file:'+name);if(!files.some(f=>f.name===name)){logMsg(`Файл ${name} не найден в /api/files`,'#ff6b78');return}if(currentFile&&currentFile!==name)saveCurrentToMemory();currentFile=name;selectedTreeNode='file:'+name;showEditorWorkspace();renderTree();renderEditor()}
 async function loadFiles(){
   const r=await apiFetch('/api/files'),d=await r.json();if(!r.ok)throw Error(d.error||`/api/files HTTP ${r.status}`);
   const incoming=d.files||[];files=incoming;structure=d.structure||{programs:[],tasks:[]};
@@ -240,9 +303,10 @@ function handleRuntimeMessage(d){
 bindEditorEvents({$,handleEditorKeydown,markProjectDirty,saveCurrentToMemory,renderDeclarations,syncEditorScroll,syncDeclarationScroll,highlightStructuredText});
 
 startWebSocket({onMessage:handleRuntimeMessage});
+bindWorkspaceTabEvents();
 
 Object.assign(window,{
-  selectProject,createProject,exportProjectZip,importProjectZip,setEditorMode,deleteCurrentFile,compileAndReload,
+  closeWorkspaceTab,renderWorkspaceTabs,selectProject,createProject,exportProjectZip,importProjectZip,setEditorMode,deleteCurrentFile,compileAndReload,
   switchRightTab,runtimeAction,sysAction,saveIoMappings,addIoMapping,selectTreeNode,openTreeMenu,runTreeMenuAction,
   hideTreeMenu,createTreeObject,saveControllerConfig,bindWorkspaceTaskProgram,refreshIoMappings,toggleRuntimeExpansion,
   forceVar,writeVar,createPou,createGvl,bindExistingPrg,deleteProject,selectFile
