@@ -1,21 +1,3 @@
-FUNCTION_BLOCK test_fb
-
-VAR_INPUT
-        Enable : BOOL;
-    END_VAR
-    VAR_OUTPUT
-        Active : BOOL;
-    END_VAR
-    VAR
-        EdgeTrig : R_TRIG;
-        PulseGen : TON;
-    END_VAR
-
-EdgeTrig(CLK := Enable);
-    PulseGen(IN := Enable, PT := T#1s);
-    Active := Enable;
-
-END_FUNCTION_BLOCK
 PROGRAM PRG_Conveyor
 
 VAR_INPUT
@@ -37,7 +19,7 @@ VAR_INPUT
         Timer1 : TON;
         ADDER: REAL:= 2.0;
         ADDER2: REAL:=3.0;
-        test_fb1 : test_fb;
+                             
         
     END_VAR
 VAR_EXTERNAL
@@ -48,7 +30,7 @@ END_VAR
 CNT:=CNT+REAL_TO_INT(ADDER2);
 CNT1:=CNT1+ADDER2;
 TEST1:= TEST1 + 0.2;
-test_fb1();
+             
 Timer1(IN:=StartBtn, PT:= T#2s);
     IF Fault OR StopBtn THEN
         Running := FALSE;

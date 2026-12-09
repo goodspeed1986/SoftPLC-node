@@ -84,7 +84,7 @@ table td { color:#d0dced; border-color:#26364d; }
 .center { grid-column:3; grid-row:1; min-width:0; }
 .editor-stack {
   display:grid; grid-template-columns:minmax(0,1fr);
-  grid-template-rows:var(--decl-height,38%) 7px minmax(100px,1fr);
+  grid-template-rows:var(--decl-height,38%) 5px minmax(100px,1fr);
   gap:0; padding:10px 12px;
 }
 .declarations { height:auto; max-height:none; min-height:120px; }
@@ -97,7 +97,7 @@ table td { color:#d0dced; border-color:#26364d; }
 .splitter-x { grid-column:2; grid-row:1; cursor:col-resize; }
 .splitter-x::after { top:0; bottom:0; left:2px; width:3px; }
 .splitter-y { cursor:row-resize; min-height:7px; }
-.splitter-y::after { left:0; right:0; top:2px; height:3px; }
+.splitter-y::after { left:0; right:0; top:2px; height:1px; }
 .console-splitter { margin:0 12px; }
 body.theme-light {
   color-scheme:light;
@@ -166,11 +166,11 @@ body.theme-light .splitter::after { background:#c7d2df; }
   <section class="center">
     <div class="workspace-tabs" id="workspace-tabs" role="tablist" aria-label="Открытые объекты"><div class="workspace-tabs-empty">Открой объект в дереве проекта</div></div>
     <div class="editor-shell">
-      <div class="editor-breadcrumb"><b>PLC</b><span>›</span><b id="breadcrumb-project">Project</b><span>›</span><span>Program</span><span>›</span><b id="current-file-label">-</b></div>
+      <div class="editor-breadcrumb"><b>PLC</b><span>›</span><b id="breadcrumb-project">Project</b><span>›</span><span>Program</span><span>›</span><b id="current-file-label">-</b><span class="breadcrumb-spacer"></span><button class="danger breadcrumb-delete" onclick="deleteCurrentFile()">Delete</button></div>
       <div class="editor-stack">
         <div class="declarations"><div class="section-head"><strong>VAR · Объявление переменных</strong><div style="display:flex;align-items:center;gap:8px"><span id="decl-count">0 variables</span><div class="mode-switch"><button id="mode-offline" class="active" onclick="setEditorMode('offline')">OFFLINE</button><button id="mode-online" onclick="setEditorMode('online')">ONLINE</button></div></div></div><div class="decl-code-wrap" id="decl-code-wrap"><pre id="decl-highlight" aria-hidden="true"></pre><textarea id="declaration-editor" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="VAR_INPUT\n    StartBtn : BOOL;\nEND_VAR"></textarea></div><div id="decl-online-view" class="decl-online-view"><div class="decl-scroll"><table><thead><tr><th>Variable</th><th>Class</th><th>Type</th><th>Address</th><th>Current value</th><th>Force / Write</th></tr></thead><tbody id="declaration-body"><tr><td colspan="6" class="hint">Ожидание данных Runtime.</td></tr></tbody></table></div></div></div>
         <div id="decl-splitter" class="splitter splitter-y" role="separator" aria-orientation="horizontal" aria-label="Изменить высоту объявления переменных"></div>
-        <div class="code-pane"><div class="code-head"><div><div class="eyebrow">Structured Text · Program body</div><code id="current-file-caption">-</code></div><div class="code-actions"><button class="danger" onclick="deleteCurrentFile()">Delete</button></div></div><div class="code-wrap" id="code-wrap"><pre id="editor-highlight" aria-hidden="true"></pre><textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="(* Код программы *)"></textarea></div></div>
+        <div class="code-pane"><div class="code-wrap" id="code-wrap"><pre id="editor-highlight" aria-hidden="true"></pre><textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="(* Код программы *)"></textarea></div></div>
       </div>
       <div id="object-workspace" class="object-workspace" hidden></div>
       <div id="console-splitter" class="splitter splitter-y console-splitter" role="separator" aria-orientation="horizontal" aria-label="Изменить высоту консоли"></div>
@@ -190,3 +190,7 @@ body.theme-light .splitter::after { background:#c7d2df; }
 <script type="module" src="/js/app.js"></script>
 <script type="module" src="/js/ui-resizers.js"></script>
 </body></html>
+
+<style>
+.breadcrumb-spacer{flex:1}.breadcrumb-delete{padding:3px 8px;font-size:10px}.code-pane{border:0!important;background:transparent!important;box-shadow:none!important;border-radius:0!important}.code-wrap{border:1px solid var(--line2);border-radius:6px}.editor-stack{gap:0!important}.editor-stack .declarations{margin-bottom:0}.editor-stack .splitter-y{margin:0}.editor-breadcrumb[hidden]{display:none!important}
+</style>
