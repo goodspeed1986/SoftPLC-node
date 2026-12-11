@@ -18,11 +18,11 @@ import { startWebSocket } from './online/websocket.js';
 
 
 'use strict';
-let activeProject='',projects=[],files=[],currentFile=null,structure={programs:[],functionBlocks:[],functions:[],globalVariables:[],tasks:[],taskBindings:[]},liveVariables=[],editorMode='offline',sourceParts={},projectDirty=false,controllerConfig={ip:''};
+let activeProject='',projects=[],files=[],currentFile=null,wsTransport=null,activeSubscriptionKey='',structure={programs:[],functionBlocks:[],functions:[],globalVariables:[],tasks:[],taskBindings:[]},liveVariables=[],editorMode='offline',sourceParts={},projectDirty=false,controllerConfig={ip:''};
 
 function markProjectDirty(){projectDirty=true;appState.projectDirty=true}
 function toggleRuntimeExpansion(event,summary){event.stopPropagation();const details=summary.closest('details');if(!details)return;const key=details.dataset.expandKey;if(!key)return;if(details.open)expandedRuntimeNodes.delete(key);else expandedRuntimeNodes.add(key)}
-let ioMappingData={mappings:[],channels:[],variables:[],status:[]};
+let ioMappingData={mappings:[],channels:[],variables:[],status:[]}; let taskConfigData={tasks:[],bindings:[],programs:[]};let selectedTaskName='';
 const $=id=>document.getElementById(id);const ioEsc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function logMsg(s,color='#91a0b8'){$('console').style.color=color;$('console').textContent=s}
 function renderTaskControls(){return renderTaskControlsModule({structure,$,ioEsc})}
@@ -34,10 +34,28 @@ function showTreeNotice(s){logMsg(s)}
 function switchRightTab(name,btn){document.querySelectorAll('.tab-page').forEach(x=>x.classList.remove('active'));document.querySelectorAll('.right-tabs .tab-btn').forEach(x=>x.classList.remove('active'));$('tab-'+name).classList.add('active');btn.classList.add('active')}
 function getSourceParts(){let f=files.find(x=>x.name===currentFile);if(!f)return {header:'',declarations:'',body:'',footer:''};if(!sourceParts[currentFile])sourceParts[currentFile]=splitIecSource(f.content||'');return sourceParts[currentFile]}
 function composeIecSource(){let p=getSourceParts(),body=$('editor').value.trim(),declarations=$('declaration-editor').value.trim();return [p.header,declarations,body,p.footer].filter(x=>x&&x.trim()).join('\n\n')+'\n'}
-function setEditorMode(mode){let online=mode==='online';if(online&&projectDirty){alert('Проект был изменён после последней компиляции. Для перехода в ONLINE необходимо выполнить компиляцию и онлайн-загрузку. Нажмите «Компилировать и загрузить», дождитесь успешного завершения, затем переключитесь в ONLINE.');return}editorMode=mode;let pane=document.querySelector('.declarations');$('mode-offline').classList.toggle('active',!online);$('mode-online').classList.toggle('active',online);$('btn-online')?.classList.toggle('active',online);pane.classList.toggle('online',online);if(online)renderDeclarations()}
+function setEditorMode(mode){let online=mode==='online';if(online&&projectDirty){alert('Проект был изменён после последней компиляции. Для перехода в ONLINE необходимо выполнить компиляцию и онлайн-загрузку. Нажмите «Компилировать и загрузить», дождитесь успешного завершения, затем переключитесь в ONLINE.');return}editorMode=mode;let pane=document.querySelector('.declarations');$('mode-offline').classList.toggle('active',!online);$('mode-online').classList.toggle('active',online);$('btn-online')?.classList.toggle('active',online);pane.classList.toggle('online',online);if(online)renderDeclarations();syncVariableSubscription()}
 function parseDeclarations(){let f=files.find(x=>x.name===currentFile);if(!f)return [];let src=stripIecComments(f.content||'');let lines=src.split(/\r?\n/),out=[],block=null,buffer='';for(let line of lines){let trimmed=line.trim();if(!block){let m=trimmed.match(/^(VAR(?:_[A-Z]+)*(?:\s+(?:CONSTANT|RETAIN|NON_RETAIN))*)\b/i);if(m){block=m[1].toUpperCase();buffer=trimmed.slice(m[0].length);if(buffer.trim())buffer+='\n'}continue}if(/^END_VAR\b/i.test(trimmed)){buffer+='\n';parseDeclBuffer(buffer,block,out);buffer='';block=null;continue}buffer+=line+'\n'}if(block&&buffer.trim())parseDeclBuffer(buffer,block,out);return out}
 function activeScope(){let f=files.find(x=>x.name===currentFile);if(!f)return '';let m=(f.content||'').match(/\b(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+([A-Za-z_]\w*)/i);return m?m[1]:f.name.replace(/\.[^.]+$/,'')}
 function getPouIdentity(file){const src=stripIecComments(file?.content||'');const m=src.match(/^\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+([A-Za-z_]\w*)/im);if(!m)return {keyword:'',name:file?.name?.replace(/\.[^.]+$/,'')||'',kind:'GVL'};const keyword=m[1].toUpperCase();return {keyword,name:m[2],kind:keyword==='PROGRAM'?'Program':keyword==='FUNCTION_BLOCK'?'FB':'Function'}}
+function syncVariableSubscription(){
+  if(!wsTransport)return;
+  const file=files.find(x=>x.name===currentFile);
+  if(editorMode!=='online'||currentWorkspaceKind!=='editor'||!file){
+    if(activeSubscriptionKey){wsTransport.send({type:'unsubscribe'});activeSubscriptionKey='';}
+    liveVariables=[];renderDeclarations();renderWatchTable();return;
+  }
+  const identity=getPouIdentity(file);
+  if(!identity.keyword){if(activeSubscriptionKey){wsTransport.send({type:'unsubscribe'});activeSubscriptionKey='';}return;}
+  const declarations=parseDeclarations();
+  const variableNames=declarations.map(x=>String(x.name||'').trim()).filter(Boolean);
+  const knownTypes=new Set((structure.functionBlocks||[]).map(x=>String(x.name||'').toLowerCase()));
+  const instancePaths=declarations.filter(x=>knownTypes.has(String(x.type||'').toLowerCase())||/^(TON|TOF|TP|CTU|CTD|CTUD|R_TRIG|F_TRIG|SR|RS)$/i.test(String(x.type||''))).map(x=>String(x.name||'').trim()).filter(Boolean);
+  const payload={type:'subscribe',pouName:identity.name,variableNames,instancePaths};
+  const key=JSON.stringify(payload);
+  if(key!==activeSubscriptionKey){activeSubscriptionKey=key;wsTransport.send(payload);}
+}
+
 function renderDeclarationLineNumbers(){const editor=$('declaration-editor'),gutter=$('decl-line-numbers');if(!editor||!gutter)return;const count=Math.max(1,editor.value.split('\n').length);gutter.textContent=Array.from({length:count},(_,i)=>i+1).join('\n');gutter.scrollTop=editor.scrollTop;}
 function getTimerRuntimeFields(declaration,scope){const name=String(declaration.name||'').toLowerCase(),scopePrefix=String(scope||'').toLowerCase()+'.';return liveVariables.filter(x=>{const full=getRuntimeName(x).toLowerCase(),leaf=full.split('.').pop();return leaf.startsWith(name+'_')&&(full===leaf||full.startsWith(scopePrefix)||full.endsWith('.'+leaf))})}
 function renderDeclarations(){let decl=parseDeclarations(),body=$('declaration-body'),scope=activeScope(),rows=[],seen=new Set(),byPath=new Map();for(let v of liveVariables){let n=getRuntimeName(v);byPath.set(n.toLowerCase(),v);byPath.set(n.split('.').pop().toLowerCase(),v)}for(let d of decl){let candidates=[d.name,scope+'.'+d.name];let v=candidates.map(n=>byPath.get(n.toLowerCase())).find(Boolean)||liveVariables.find(x=>getRuntimeName(x).toLowerCase().endsWith('.'+d.name.toLowerCase()));let path=v?getRuntimeName(v):d.name;seen.add(path.toLowerCase());let timerFields=/^(TON|TOF|TP)$/i.test(String(d.type||''))?getTimerRuntimeFields(d,scope):[];for(const child of timerFields)seen.add(getRuntimeName(child).toLowerCase());rows.push(makeDeclarationRow(d,v,timerFields))}for(let v of liveVariables){let path=getRuntimeName(v),lower=path.toLowerCase();if(seen.has(lower))continue;let belongs=!scope||lower.startsWith((scope+'.').toLowerCase())||lower===scope.toLowerCase()||(!path.includes('.')&&decl.length===0);if(!belongs)continue;rows.push(makeDeclarationRow({name:path,type:v.iecType||'?',address:'—',init:'',block:v.varClass||'RUNTIME'},v));seen.add(lower)}$('decl-count').textContent=`${rows.length} variables · ${decl.length} declarations · Runtime`;body.innerHTML=rows.length?rows.join(''):'<tr><td colspan="6" class="hint">В текущем файле нет объявлений VAR и Runtime пока не передал переменные.</td></tr>'}
@@ -188,11 +206,11 @@ function selectTreeNode(id){
   selectedTreeNode=id;hideTreeMenu();
   if(id.startsWith('file:')){selectFile(id.slice(5));return}
   if(id.startsWith('pou:')){const [,type,...parts]=id.split(':');selectPou(type,parts.join(':'));return}
-  if(id.startsWith('task:')){currentWorkspaceKind='task';showObjectWorkspace('task',id.slice(5));renderTree();return}
-  if(id.startsWith('plugin:')){currentWorkspaceKind='plugin';showObjectWorkspace('plugin',id.slice(7));renderTree();return}
-  if(id.startsWith('cat:')){let kind=id.slice(4);currentWorkspaceKind=kind;showObjectWorkspace(kind);renderTree();return}
-  if(id.startsWith('library:')){currentWorkspaceKind='library';showObjectWorkspace('library');renderTree();return}
-  if(id==='controller'){currentWorkspaceKind='controller';showObjectWorkspace('controller');renderTree();return}
+  if(id.startsWith('task:')){currentWorkspaceKind='task';showObjectWorkspace('task',id.slice(5));renderTree();syncVariableSubscription();return}
+  if(id.startsWith('plugin:')){currentWorkspaceKind='plugin';showObjectWorkspace('plugin',id.slice(7));renderTree();syncVariableSubscription();return}
+  if(id.startsWith('cat:')){let kind=id.slice(4);currentWorkspaceKind=kind;showObjectWorkspace(kind);renderTree();syncVariableSubscription();return}
+  if(id.startsWith('library:')){currentWorkspaceKind='library';showObjectWorkspace('library');renderTree();syncVariableSubscription();return}
+  if(id==='controller'){currentWorkspaceKind='controller';showObjectWorkspace('controller');renderTree();syncVariableSubscription();return}
   currentWorkspaceKind='project';showObjectWorkspace('project');renderTree();
 }
 function hideTreeMenu(){let m=$('tree-context-menu');if(m)m.hidden=true}
@@ -260,8 +278,10 @@ function showObjectWorkspace(kind,name=''){
   }else if(kind==='controller'){
     w.innerHTML=`<div class="workspace-title">Контроллер</div><div class="workspace-subtitle">Параметры целевого PLC и состояние Runtime</div><div class="workspace-card"><h3>Сетевой адрес контроллера</h3><div class="workspace-field"><label>IP address</label><input id="controller-ip-input" value="${ioEsc(controllerConfig.ip||'')}" placeholder="192.168.1.10"></div><button class="primary" onclick="saveControllerConfig()">Сохранить адрес</button><p class="hint">IP используется как параметр проекта. Сам WebSocket Runtime по-прежнему подключается к серверу SoftPLC.</p></div><div class="workspace-grid" style="margin-top:12px">${card('Подключение',`<strong id="workspace-connection">WebSocket</strong><p class="hint">Состояние соединения отображается в верхней панели.</p>`)}${card('Цикл PLC',`<strong id="workspace-scan">—</strong><p class="hint">Последнее время сканирования</p>`)}</div><div class="workspace-note">Сетевые драйверы и I/O операции выполняются вне нативного PLC scan thread. Runtime применяет входной снимок на границе цикла и публикует выходной снимок после сканирования.</div>`;
   }else if(kind==='task'||kind==='tasks'){
-    let tasks=structure.tasks||[],programs=structure.programs||[],taskNames=tasks.map(t=>t.name);let selected=name||taskNames[0]||'MainTask';
-    w.innerHTML=`<div class="workspace-title">${kind==='task'?'Task: '+ioEsc(selected):'Tasks'}</div><div class="workspace-subtitle">Настройка привязки PROGRAM к задаче контроллера</div><div class="workspace-card"><h3>Назначение программы</h3><div class="workspace-field"><label>Task</label><select id="workspace-task-select">${(taskNames.length?taskNames:[selected]).map(t=>`<option ${t===selected?'selected':''}>${ioEsc(t)}</option>`).join('')}</select></div><div class="workspace-field"><label>PROGRAM</label><select id="workspace-program-select">${programs.map(p=>`<option value="${ioEsc(p.name)}">${ioEsc(p.name)}</option>`).join('')||'<option value="">Нет доступных PROGRAM</option>'}</select></div><button class="primary" onclick="bindWorkspaceTaskProgram()" ${programs.length?'':'disabled'}>Назначить PROGRAM</button></div><div class="workspace-note">Состав и параметры Task берутся из CONFIGURATION проекта. Здесь используется существующий серверный API назначения PROGRAM; создание новой декларации TASK пока выполняется через IEC CONFIGURATION.</div><div class="workspace-card" style="margin-top:12px"><h3>Назначенные PROGRAM для ${ioEsc(selected)}</h3>${(structure.taskBindings||[]).filter(b=>String(b.taskName||'').toLowerCase()===String(selected).toLowerCase()).map(b=>`<div style="padding:5px 0;border-bottom:1px solid var(--line)">${ioEsc(b.programName)} <span class="hint">(${ioEsc(b.instanceName||'instance')})</span></div>`).join('')||'<span class="hint">Нет назначенных PROGRAM или сервер пока не передаёт связи.</span>'}</div><div class="workspace-card" style="margin-top:12px"><h3>Обнаруженные задачи</h3>${tasks.map(t=>`<div style="padding:6px 0;border-bottom:1px solid var(--line)"><b>${ioEsc(t.name)}</b><div class="hint">${ioEsc(t.params||'Параметры не переданы')}</div></div>`).join('')||'<span class="hint">Tasks не найдены в CONFIGURATION.</span>'}</div>`;
+    selectedTaskName=name||selectedTaskName||(structure.tasks||[])[0]?.name||'MainTask';
+    renderTaskWorkspace();
+    loadTaskConfiguration(selectedTaskName);
+    return;
   }else if(kind==='plugin'||kind==='plugins'){
     let channels=ioMappingData.channels||[],maps=ioMappingData.mappings||[];
     w.innerHTML=`<div class="workspace-title">${kind==='plugin'?'Plugin: '+ioEsc(name):'Plugins'}</div><div class="workspace-subtitle">Каналы драйверов и отображение в общую память IEC</div><div class="workspace-grid">${card('Каналы',`<strong>${channels.length}</strong><p class="hint">Обнаруженные каналы плагинов</p>`)}${card('I/O Mapping',`<strong>${maps.length}</strong><p class="hint">Связи Channel → IEC variable</p>`)}${card('Активные связи',`<strong>${maps.filter(m=>m.enabled!==false).length}</strong><p class="hint">Включённые маппинги</p>`)}</div><div class="workspace-actions"><button class="primary" onclick="switchRightTab('channels',document.querySelector('.right-tabs .tab-btn:nth-child(3)'))">Открыть конфигуратор I/O Mapping</button><button onclick="refreshIoMappings()">Обновить каналы</button></div><div class="workspace-card" style="margin-top:12px"><h3>Каналы</h3><table class="workspace-table"><thead><tr><th>ID</th><th>Название</th><th>Тип</th><th>Адрес</th></tr></thead><tbody>${channels.map(c=>`<tr><td>${ioEsc(c.id)}</td><td>${ioEsc(c.title||c.chan||'')}</td><td>${ioEsc(c.vartype||'—')}</td><td>${ioEsc(c.address||'—')}</td></tr>`).join('')||'<tr><td colspan="4" class="hint">Runtime пока не сообщил каналы. Состав каналов определяется подключённым Plugin Host.</td></tr>'}</tbody></table></div><div class="workspace-note">Маппинг направляет данные каналов через I/O Manager в GVL / Process Image. FB и PRG обращаются к этим переменным как к обычным глобальным IEC-переменным. Качество данных, HOLD / SAFE_VALUE и таймауты настраиваются в конфигураторе справа.</div>`;
@@ -273,6 +293,110 @@ function showObjectWorkspace(kind,name=''){
   }
   let status=$('connection-status');if(status)$('workspace-connection')&&($('workspace-connection').textContent=$('connection-label').textContent);let scan=$('rt-last-scan');if(scan&&$('workspace-scan'))$('workspace-scan').textContent=scan.textContent;
 }
+
+async function loadTaskConfiguration(preferredName=''){
+  try{
+    const r=await apiFetch('/api/tasks'),d=await r.json();
+    if(!r.ok||!d.ok)throw new Error(d.error||'Не удалось загрузить конфигурацию задач');
+    taskConfigData={tasks:d.tasks||[],bindings:d.bindings||[],programs:d.programs||[]};
+    if(preferredName&&taskConfigData.tasks.some(t=>t.name===preferredName))selectedTaskName=preferredName;
+    else if(!taskConfigData.tasks.some(t=>t.name===selectedTaskName))selectedTaskName=taskConfigData.tasks[0]?.name||'';
+    renderTaskWorkspace();
+  }catch(e){logMsg('Task Configuration: '+e.message,'#ff6b78')}
+}
+function renderTaskWorkspace(){
+  const w=$('object-workspace');if(!w)return;
+  const tasks=taskConfigData.tasks||[],programs=taskConfigData.programs||structure.programs||[];
+  const task=tasks.find(t=>t.name===selectedTaskName)||tasks[0];
+  if(task)selectedTaskName=task.name;
+  const bindings=(taskConfigData.bindings||[]).filter(b=>String(b.taskName||'').toLowerCase()===String(selectedTaskName).toLowerCase());
+  const taskOptions=tasks.map(t=>`<option value="${ioEsc(t.name)}" ${t.name===selectedTaskName?'selected':''}>${ioEsc(t.name)}</option>`).join('');
+  const callRows=bindings.map((b,i)=>`<tr><td>${ioEsc(b.programName)}</td><td>${ioEsc(b.instanceName||('Inst_'+b.taskName+'_'+b.programName))}</td><td><button class="small" onclick="changeTaskCall(${i})">Change Call</button><button class="small danger" onclick="removeTaskCall(${i})">Remove</button><button class="small" onclick="moveTaskCall(${i},-1)" ${i===0?'disabled':''}>↑</button><button class="small" onclick="moveTaskCall(${i},1)" ${i===bindings.length-1?'disabled':''}>↓</button></td></tr>`).join('');
+  w.innerHTML=`<div class="workspace-title">Task Configuration</div>
+  <div class="workspace-subtitle">IEC task scheduler · параметры цикла и последовательность вызовов POU</div>
+  <div class="workspace-card" style="max-width:980px">
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px">
+      <label style="min-width:80px">Task</label>
+      <select id="task-config-select" style="min-width:220px" onchange="selectConfiguredTask(this.value)">${taskOptions||'<option value="">Нет задач</option>'}</select>
+      <button onclick="addConfiguredTask()">＋ Add Task</button>
+      <button class="primary" onclick="saveTaskConfiguration()" ${task?'':'disabled'}>Save</button>
+    </div>
+    ${task?`<div class="workspace-grid" style="grid-template-columns:repeat(2,minmax(180px,1fr));gap:14px">
+      <div class="workspace-field"><label>Priority (0…31)</label><input id="task-priority" type="number" min="0" max="31" value="${Number(task.priority??1)}"></div>
+      <div class="workspace-field"><label>Task group</label><input value="IEC-Tasks" disabled></div>
+      <div class="workspace-field"><label>Type</label><select id="task-type"><option value="Cycle" selected>Cycle</option></select></div>
+      <div class="workspace-field"><label>Interval</label><input id="task-interval" value="${ioEsc(task.interval||'T#20ms')}" placeholder="T#20ms"></div>
+    </div>
+    <div style="border-top:1px solid var(--line);margin:16px 0;padding-top:12px">
+      <label style="display:flex;align-items:center;gap:8px"><input id="task-watchdog-enabled" type="checkbox" ${task.watchdogEnabled?'checked':''}> Watchdog Enable</label>
+      <div class="workspace-grid" style="grid-template-columns:repeat(2,minmax(180px,1fr));gap:14px;margin-top:8px">
+        <div class="workspace-field"><label>Watchdog time</label><input id="task-watchdog-time" value="${ioEsc(task.watchdogTime||'T#100ms')}"></div>
+        <div class="workspace-field"><label>Sensitivity</label><input id="task-watchdog-sensitivity" type="number" min="1" value="${Number(task.watchdogSensitivity||1)}"></div>
+      </div>
+      <div class="hint">Параметры Watchdog сохраняются в проекте. Контроль watchdog будет активен после реализации соответствующего механизма в Runtime.</div>
+    </div>
+    <div style="border-top:1px solid var(--line);margin:16px 0;padding-top:12px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><b>Program calls</b><div style="display:flex;gap:8px"><select id="task-add-program">${programs.map(p=>`<option value="${ioEsc(p.name)}">${ioEsc(p.name)}</option>`).join('')||'<option value="">Нет PROGRAM</option>'}</select><button onclick="addTaskCall()" ${programs.length?'':'disabled'}>＋ Add Call</button></div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0"><button onclick="removeSelectedTaskCall()" ${bindings.length?'':'disabled'}>Remove Call</button><button onclick="moveSelectedTaskCall(-1)" disabled>Move Up</button><button onclick="moveSelectedTaskCall(1)" disabled>Move Down</button><button onclick="openTaskCallPou()" ${bindings.length?'':'disabled'}>Open POU</button></div>
+      <table class="workspace-table"><thead><tr><th>POU</th><th>Instance</th><th>Actions</th></tr></thead><tbody>${callRows||'<tr><td colspan="3" class="hint">В этой задаче пока нет вызовов PROGRAM.</td></tr>'}</tbody></table>
+    </div>`:`<div class="hint">В проекте пока нет задач. Нажмите Add Task, чтобы создать первую задачу.</div>`}
+  </div>
+  <div class="workspace-note">Порядок PROGRAM calls определяет порядок вызова программ в конфигурации RESOURCE. Задачи и привязки записываются в IEC CONFIGURATION; дополнительные настройки Watchdog хранятся в tasks.json.</div>`;
+}
+function selectConfiguredTask(name){selectedTaskName=name;renderTaskWorkspace()}
+function addConfiguredTask(){
+  const name=prompt('Имя новой задачи','Task_'+(taskConfigData.tasks.length+1));if(!name)return;
+  if(taskConfigData.tasks.some(t=>t.name.toLowerCase()===name.toLowerCase()))return alert('Задача с таким именем уже существует');
+  taskConfigData.tasks.push({name,interval:'T#20ms',priority:1,type:'Cycle',watchdogEnabled:false,watchdogTime:'T#100ms',watchdogSensitivity:1});
+  selectedTaskName=name;renderTaskWorkspace();
+}
+function addTaskCall(){
+  const programName=$('task-add-program')?.value;if(!programName||!selectedTaskName)return;
+  taskConfigData.bindings.push({taskName:selectedTaskName,programName});
+  renderTaskWorkspace();
+}
+function changeTaskCall(index){
+  const rows=taskConfigData.bindings.filter(b=>String(b.taskName).toLowerCase()===String(selectedTaskName).toLowerCase());
+  const target=rows[index];if(!target)return;
+  const choices=(taskConfigData.programs||structure.programs||[]).map(p=>p.name);
+  const next=prompt('Новый PROGRAM для вызова',target.programName);
+  if(!next)return;
+  if(!choices.some(x=>x.toLowerCase()===next.toLowerCase()))return alert('Такой PROGRAM не найден в проекте');
+  target.programName=choices.find(x=>x.toLowerCase()===next.toLowerCase());
+  renderTaskWorkspace();
+}
+function removeTaskCall(index){
+  const rows=taskConfigData.bindings.filter(b=>String(b.taskName).toLowerCase()===String(selectedTaskName).toLowerCase());
+  const target=rows[index];if(!target)return;
+  const globalIndex=taskConfigData.bindings.indexOf(target);if(globalIndex>=0)taskConfigData.bindings.splice(globalIndex,1);
+  renderTaskWorkspace();
+}
+function moveTaskCall(index,delta){
+  const rows=taskConfigData.bindings.filter(b=>String(b.taskName).toLowerCase()===String(selectedTaskName).toLowerCase());
+  const a=rows[index],b=rows[index+delta];if(!a||!b)return;
+  const ia=taskConfigData.bindings.indexOf(a),ib=taskConfigData.bindings.indexOf(b);
+  [taskConfigData.bindings[ia],taskConfigData.bindings[ib]]=[taskConfigData.bindings[ib],taskConfigData.bindings[ia]];
+  renderTaskWorkspace();
+}
+function removeSelectedTaskCall(){removeTaskCall((taskConfigData.bindings.filter(b=>String(b.taskName).toLowerCase()===String(selectedTaskName).toLowerCase()).length||1)-1)}
+function moveSelectedTaskCall(delta){const n=taskConfigData.bindings.filter(b=>String(b.taskName).toLowerCase()===String(selectedTaskName).toLowerCase()).length;moveTaskCall(n-1,delta)}
+function openTaskCallPou(){
+  const b=taskConfigData.bindings.filter(x=>String(x.taskName).toLowerCase()===String(selectedTaskName).toLowerCase()).at(-1);
+  if(b){const p=structure.programs.find(x=>x.name===b.programName);if(p)selectPou('prg',p.name)}
+}
+async function saveTaskConfiguration(){
+  const task=taskConfigData.tasks.find(t=>t.name===selectedTaskName);if(!task)return;
+  task.priority=Number($('task-priority').value);task.interval=$('task-interval').value.trim();
+  task.watchdogEnabled=$('task-watchdog-enabled').checked;task.watchdogTime=$('task-watchdog-time').value.trim();
+  task.watchdogSensitivity=Number($('task-watchdog-sensitivity').value)||1;
+  const payload={tasks:taskConfigData.tasks,bindings:taskConfigData.bindings};
+  const r=await apiFetch('/api/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const d=await r.json();if(!r.ok||!d.ok)return alert(d.error||'Не удалось сохранить Task Configuration');
+  taskConfigData.tasks=d.tasks||taskConfigData.tasks;taskConfigData.bindings=d.bindings||taskConfigData.bindings;
+  structure=d.structure||structure;markProjectDirty();renderTree();renderTaskWorkspace();
+  logMsg('Task Configuration сохранена. Требуется компиляция и загрузка проекта.','#42d392');
+}
+
 async function bindWorkspaceTaskProgram(){let task=$('workspace-task-select')?.value,program=$('workspace-program-select')?.value;if(!task||!program)return alert('Выберите Task и PROGRAM');let r=await apiFetch('/api/task/bind',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({taskName:task,programName:program})}),d=await r.json();if(!d.ok)return alert(d.error||'Не удалось назначить PROGRAM');markProjectDirty();logMsg(`PROGRAM ${program} назначен в ${task}`,'#42d392');await loadFiles();showObjectWorkspace('task',task)}
 function isGvlFile(n){return /\.gvl$/i.test(n)||/^GVL_.+\.st$/i.test(n)}
 function renderEditor(){
@@ -343,7 +467,7 @@ async function saveIoMappings(){let rows=[...document.querySelectorAll('#io-mapp
 function renderWatchTable(){const body=$('watch-body');if(!body)return;body.innerHTML=liveVariables.length?liveVariables.map(v=>{const name=getRuntimeName(v),type=v.iecType||'?',value=v.value;const shown=value&&typeof value==='object'?JSON.stringify(value):String(value??'');return `<tr><td title="${ioEsc(name)}">${ioEsc(name)}</td><td>${ioEsc(type)}</td><td class="value-cell">${ioEsc(shown)}</td><td>${v.forced?'<span class="b-retain">FORCED</span>':''}<button class="var-expand" onclick='forceVar(${JSON.stringify(v.name)},${JSON.stringify(type)},${JSON.stringify(v.value)},${!!v.forced})'>${v.forced?'UNFORCE':'FORCE'}</button></td></tr>`}).join(''):'<tr><td colspan="4" class="hint">Ожидание переменных Runtime</td></tr>'}
 function handleRuntimeMessage(d){
   const {isRunning,isPaused,telemetry,variables,plugin,ioMappings}=d;
-  liveVariables=Array.isArray(variables)?variables:[];
+  liveVariables=(editorMode==='online'&&currentWorkspaceKind==='editor'&&currentFile&&getPouIdentity(files.find(x=>x.name===currentFile)).keyword&&Array.isArray(variables))?variables:[];
   renderDeclarations();renderWatchTable();updateRuntimeControls(!!isRunning,!!isPaused);
   let wr=$('workspace-runtime-state');if(wr)wr.textContent=!isRunning?'STOPPED':isPaused?'PAUSED':'RUNNING';
   if(plugin)$('io-plugin-state').textContent=plugin.state||'unknown';
@@ -352,13 +476,13 @@ function handleRuntimeMessage(d){
 }
 bindEditorEvents({$,handleEditorKeydown,markProjectDirty,saveCurrentToMemory,renderDeclarations,syncEditorScroll,syncDeclarationScroll,highlightStructuredText,renderDeclarationLineNumbers});
 
-startWebSocket({onMessage:handleRuntimeMessage});
+wsTransport=startWebSocket({onMessage:handleRuntimeMessage});
 bindWorkspaceTabEvents();
 
 Object.assign(window,{
   closeWorkspaceTab,renderWorkspaceTabs,selectProject,createProject,exportProjectZip,importProjectZip,setEditorMode,deleteCurrentFile,compileAndReload,
   switchRightTab,runtimeAction,sysAction,saveIoMappings,addIoMapping,selectTreeNode,openTreeMenu,runTreeMenuAction,
-  hideTreeMenu,createTreeObject,saveControllerConfig,bindWorkspaceTaskProgram,refreshIoMappings,toggleRuntimeExpansion,
+  hideTreeMenu,createTreeObject,saveControllerConfig,bindWorkspaceTaskProgram,refreshIoMappings,toggleRuntimeExpansion,  selectConfiguredTask,addConfiguredTask,addTaskCall,changeTaskCall,removeTaskCall,moveTaskCall,removeSelectedTaskCall,moveSelectedTaskCall,openTaskCallPou,saveTaskConfiguration,
   forceVar,writeVar,createPou,createGvl,bindExistingPrg,deleteProject,selectFile
 });
 

@@ -148,6 +148,85 @@ function stripStComments(content) {
 }
 
 // Server-side project model. CONFIGURATION PROGRAM instances are bindings, not POU declarations.
+
+function getTaskSettingsPath(projectName) {
+    return path.join(PROJECTS_DIR, sanitizeProjectName(projectName), 'tasks.json');
+}
+function readTaskSettings(projectName) {
+    const file = getTaskSettingsPath(projectName);
+    if (!fs.existsSync(file)) return {};
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (_) { return {}; }
+}
+function parseTaskInterval(params) {
+    const m = String(params || '').match(/\bINTERVAL\s*:=\s*(T#[^,)\s]+)/i);
+    if (!m) return 'T#20ms';
+    return m[1];
+}
+function parseTaskPriority(params) {
+    const m = String(params || '').match(/\bPRIORITY\s*:=\s*(\d+)/i);
+    return m ? Number(m[1]) : 1;
+}
+function saveTaskConfiguration(projectName, srcDir, payload) {
+    const tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
+    const bindings = Array.isArray(payload.bindings) ? payload.bindings : [];
+    if (!tasks.length) throw new Error('В проекте должна остаться хотя бы одна TASK');
+    const safeTasks = tasks.map((t, i) => {
+        const name = sanitizePouName(t.name, 'Task');
+        const interval = String(t.interval || 'T#20ms').trim();
+        if (!/^T#(?:\d+(?:\.\d+)?)(?:ms|s|m|h)$/i.test(interval)) throw new Error(`Некорректный INTERVAL для ${name}: ${interval}`);
+        const priority = Number(t.priority);
+        if (!Number.isInteger(priority) || priority < 0 || priority > 31) throw new Error(`Priority задачи ${name} должен быть от 0 до 31`);
+        return { ...t, name, interval, priority };
+    });
+    const taskNames = new Set(safeTasks.map(t => t.name.toLowerCase()));
+    if (taskNames.size !== safeTasks.length) throw new Error('Имена TASK должны быть уникальными');
+    const structure = scanProjectStructure(srcDir);
+    const programNames = new Set((structure.programs || []).map(p => p.name.toLowerCase()));
+    const safeBindings = bindings.map(b => {
+        const taskName = String(b.taskName || '').trim();
+        const programName = String(b.programName || '').trim();
+        if (!taskNames.has(taskName.toLowerCase())) throw new Error(`Неизвестная задача: ${taskName}`);
+        if (!programNames.has(programName.toLowerCase())) throw new Error(`PROGRAM не найден: ${programName}`);
+        const p = structure.programs.find(x => x.name.toLowerCase() === programName.toLowerCase());
+        return { taskName, programName: p.name };
+    });
+    let configFile = fs.readdirSync(srcDir).filter(f => /\.st$/i.test(f)).find(f => {
+        const text = fs.readFileSync(path.join(srcDir, f), 'utf8');
+        return /\bCONFIGURATION\b/i.test(stripStComments(text)) && /\bRESOURCE\b/i.test(stripStComments(text));
+    });
+    if (!configFile) throw new Error('Не найден IEC CONFIGURATION/RESOURCE файл');
+    const configPath = path.join(srcDir, configFile);
+    let text = fs.readFileSync(configPath, 'utf8');
+    const resourceMatch = text.match(/RESOURCE\s+([A-Za-z_]\w*)\s+ON\s+([A-Za-z_]\w*)\s*([\s\S]*?)END_RESOURCE/i);
+    if (!resourceMatch) throw new Error('В CONFIGURATION не найден RESOURCE');
+    const resourceBody = resourceMatch[3];
+    const nonTaskLines = resourceBody.split(/\r?\n/).filter(line =>
+        !/^\s*TASK\s+[A-Za-z_]\w*\s*\(/i.test(line) &&
+        !/^\s*PROGRAM\s+[A-Za-z_]\w*\s+WITH\s+[A-Za-z_]\w*\s*:/i.test(line)
+    );
+    const taskLines = safeTasks.map(t => `        TASK ${t.name}(INTERVAL := ${t.interval}, PRIORITY := ${t.priority});`);
+    const bindingLines = safeBindings.map((b, i) => {
+        const instance = `Inst_${b.taskName}_${b.programName}`.replace(/[^A-Za-z0-9_]/g, '_');
+        return `        PROGRAM ${instance} WITH ${b.taskName} : ${b.programName};`;
+    });
+    const body = [...nonTaskLines.filter(x => x.trim()), ...taskLines, ...bindingLines].join('\n');
+    const replacement = `RESOURCE ${resourceMatch[1]} ON ${resourceMatch[2]}\n${body}\n    END_RESOURCE`;
+    text = text.replace(resourceMatch[0], replacement);
+    fs.writeFileSync(configPath, text, 'utf8');
+    const sidecar = {
+        tasks: safeTasks.map(t => ({
+            name: t.name, interval: t.interval, priority: t.priority,
+            watchdogEnabled: Boolean(t.watchdogEnabled),
+            watchdogTime: String(t.watchdogTime || 'T#100ms'),
+            watchdogSensitivity: Math.max(1, Number(t.watchdogSensitivity) || 1),
+            type: 'Cycle'
+        })),
+        bindings: safeBindings
+    };
+    fs.writeFileSync(getTaskSettingsPath(projectName), JSON.stringify(sidecar, null, 2) + '\n', 'utf8');
+    return { ...sidecar, structure: scanProjectStructure(srcDir) };
+}
+
 function scanProjectStructure(srcDir) {
     const programs = [];
     const functionBlocks = [];
@@ -170,6 +249,11 @@ function scanProjectStructure(srcDir) {
         const clean = stripStComments(content);
         const isConfig = /\bCONFIGURATION\b/i.test(clean) && /\bRESOURCE\b/i.test(clean);
         const isGvl = /\.gvl$/i.test(fileName) || /\bVAR_GLOBAL\b/i.test(clean);
+        // Keep CONFIGURATION task bindings out of POU declaration scanning:
+        // `PROGRAM MainInst WITH MainTask : PRG_X;` is an instance binding, not a POU.
+        const pouScanText = isConfig
+            ? clean.replace(/\bCONFIGURATION\b[\s\S]*?\bEND_CONFIGURATION\b/gi, '')
+            : clean;
 
         let m;
         const taskRe = /\bTASK\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([^)]*)\)/gi;
@@ -184,12 +268,10 @@ function scanProjectStructure(srcDir) {
             while ((m = bindRe.exec(clean)) !== null) {
                 taskBindings.push({ instanceName: m[1], taskName: m[2], programName: m[3], file: fileName });
             }
-            continue;
         }
 
         if (isGvl) {
             globalVariables.push({ name: fileName.replace(/\.(st|gvl)$/i, ''), file: fileName });
-            continue;
         }
 
         const langMatch = content.match(/^\/\/\s*@LANG\s*:\s*(ST|SFC|FBD|IL|LD)\b/i);
@@ -210,11 +292,11 @@ function scanProjectStructure(srcDir) {
         }
 
         const prgRe = /\bPROGRAM\s+([a-zA-Z_][a-zA-Z0-9_]*)\b/gi;
-        while ((m = prgRe.exec(clean)) !== null) programs.push({ name: m[1], file: fileName });
+        while ((m = prgRe.exec(pouScanText)) !== null) programs.push({ name: m[1], file: fileName });
         const fbRe = /\bFUNCTION_BLOCK\s+([a-zA-Z_][a-zA-Z0-9_]*)\b/gi;
-        while ((m = fbRe.exec(clean)) !== null) functionBlocks.push({ name: m[1], file: fileName });
+        while ((m = fbRe.exec(pouScanText)) !== null) functionBlocks.push({ name: m[1], file: fileName });
         const fnRe = /\bFUNCTION\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*:/gi;
-        while ((m = fnRe.exec(clean)) !== null) functions.push({ name: m[1], file: fileName });
+        while ((m = fnRe.exec(pouScanText)) !== null) functions.push({ name: m[1], file: fileName });
     }
 
     const unique = list => {
@@ -399,6 +481,8 @@ const server = http.createServer(async (req, res) => {
             if (fs.existsSync(retFile)) zip.addLocalFile(retFile);
             const controllerFile = getControllerConfigPath(target);
             if (fs.existsSync(controllerFile)) zip.addLocalFile(controllerFile);
+            const taskSettingsFile = getTaskSettingsPath(target);
+            if (fs.existsSync(taskSettingsFile)) zip.addLocalFile(taskSettingsFile);
             zip.addFile('project.json', Buffer.from(JSON.stringify({ name: target, exportedAt: new Date().toISOString(), format: 'softplc-project-v3-iec-multilang' }, null, 2), 'utf8'));
             const zipBuffer = zip.toBuffer();
             res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${target}.zip"`, 'Content-Length': zipBuffer.length });
@@ -438,6 +522,8 @@ const server = http.createServer(async (req, res) => {
                     fs.writeFileSync(path.join(projRoot, 'plc_retain.ret'), entry.getData());
                 } else if (baseName === 'controller.json') {
                     fs.writeFileSync(path.join(projRoot, 'controller.json'), entry.getData());
+                } else if (baseName === 'tasks.json') {
+                    fs.writeFileSync(path.join(projRoot, 'tasks.json'), entry.getData());
                 }
             }
             if (stCount === 0) { fs.rmSync(projRoot, { recursive: true, force: true }); return sendJson(res, 400, { ok: false, error: 'В ZIP-архиве не найдено ни одного .st или .gvl файла' }); }
@@ -488,6 +574,28 @@ const server = http.createServer(async (req, res) => {
                 catch (err) { fs.unlinkSync(filePath); throw err; }
             }
             return sendJson(res, 200, { ok: true, fileName, pouName, pouType: upperType, pouLang: upperLang, structure: scanProjectStructure(srcDir) });
+        }
+
+
+        if (req.method === 'GET' && url.pathname === '/api/tasks') {
+            const srcDir = getProjectSrcDir(activeProject);
+            const structure = scanProjectStructure(srcDir);
+            const saved = readTaskSettings(activeProject);
+            const tasks = (structure.tasks || []).map(t => {
+                const extra = (saved.tasks || []).find(x => x.name.toLowerCase() === t.name.toLowerCase()) || {};
+                return { ...t, interval: extra.interval || parseTaskInterval(t.params), priority: extra.priority ?? parseTaskPriority(t.params),
+                    watchdogEnabled: Boolean(extra.watchdogEnabled), watchdogTime: extra.watchdogTime || 'T#100ms',
+                    watchdogSensitivity: extra.watchdogSensitivity || 1, type: extra.type || 'Cycle' };
+            });
+            const bindings = structure.taskBindings || saved.bindings || [];
+            return sendJson(res, 200, { ok: true, tasks, bindings, programs: structure.programs || [] });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/tasks') {
+            const body = await readJson(req);
+            try {
+                const result = saveTaskConfiguration(activeProject, getProjectSrcDir(activeProject), body);
+                return sendJson(res, 200, { ok: true, ...result });
+            } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
         }
 
         if (req.method === 'POST' && url.pathname === '/api/task/bind') {
@@ -633,9 +741,84 @@ const server = http.createServer(async (req, res) => {
 });
 
 const wss = new WebSocketServer({ server });
+wss.on('connection', socket => {
+    socket.__softplcSubscription = null;
+    socket.on('message', raw => {
+        let message;
+        try { message = JSON.parse(String(raw)); } catch (_) { return; }
+        if (message.type === 'unsubscribe' || message.type === 'unsubscribeVariables') {
+            socket.__softplcSubscription = null;
+            return;
+        }
+        if (message.type === 'subscribe' || message.type === 'subscribeVariables') {
+            const names = Array.isArray(message.variableNames) ? message.variableNames : [];
+            const paths = Array.isArray(message.instancePaths) ? message.instancePaths : [];
+            socket.__softplcSubscription = {
+                pouName: String(message.pouName || '').slice(0, 256),
+                variableNames: names.slice(0, 1000).map(x => String(x).slice(0, 256)),
+                instancePaths: paths.slice(0, 256).map(x => String(x).slice(0, 256))
+            };
+        }
+    });
+});
 let cycleWatcherActive = false;
 let lastObservedOutSeq = 0;
 let lastCycleLogTime = 0;
+
+function collectRuntimeVariables(freshOutputs) {
+    const variables = [];
+    const pool = (engine.meta && (engine.meta.allVars || engine.meta.outputs)) || [];
+    const seen = new Set();
+    for (const field of pool) {
+        const name = String(field.name || field.fullPath || '').trim();
+        const key = name.toUpperCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        const forced = engine.forcedVars.has(key);
+        const val = forced ? engine.forcedVars.get(key) : freshOutputs[name];
+        variables.push({
+            name, fullPath: field.fullPath || field.path || name,
+            pouName: field.pouName || field.scope || field.program || '',
+            iecType: field.iecType, varClass: field.varClass,
+            isRetain: field.isRetain, offset: field.offset, value: val, forced
+        });
+    }
+    return variables;
+}
+
+function variableMatchesSubscription(variable, subscription) {
+    if (!subscription) return false;
+    const name = String(variable.name || '').toLowerCase();
+    const fullPath = String(variable.fullPath || name).toLowerCase();
+    const owner = String(variable.pouName || '').toLowerCase();
+    const pouName = String(subscription.pouName || '').toLowerCase();
+    if (pouName && (owner === pouName || owner.endsWith('.' + pouName))) return true;
+    if (pouName && (name === pouName || name.startsWith(pouName + '.') || fullPath.startsWith(pouName + '.'))) return true;
+
+    const exact = new Set((subscription.variableNames || []).map(x => String(x).toLowerCase()));
+    const instances = (subscription.instancePaths || []).map(x => String(x).toLowerCase()).filter(Boolean);
+    if (exact.has(name) || exact.has(fullPath)) return true;
+    for (const item of exact) {
+        if (name.endsWith('.' + item) || fullPath.endsWith('.' + item)) return true;
+    }
+    for (const prefix of instances) {
+        if (name === prefix || name.startsWith(prefix + '.') || name.startsWith(prefix + '_') || fullPath === prefix || fullPath.startsWith(prefix + '.') || fullPath.startsWith(prefix + '_')) return true;
+        if (name.includes('.' + prefix + '.') || fullPath.includes('.' + prefix + '.')) return true;
+    }
+    return false;
+}
+
+function makeClientPacket(client, diag, freshOutputs) {
+    const subscription = client.__softplcSubscription || null;
+    const allVariables = subscription ? collectRuntimeVariables(freshOutputs) : [];
+    const variables = subscription ? allVariables.filter(v => variableMatchesSubscription(v, subscription)) : [];
+    return JSON.stringify({
+        activeProject, isRunning: Boolean(engine.isRunning), isPaused: Boolean(engine.isPaused),
+        telemetry: diag, variables, subscription: subscription ? { pouName: subscription.pouName || '' } : null,
+        plant: modbus.plant, plugin: pluginStatus, io: ioManager.getSnapshot(), ioMappings: ioManager.getMappingStatus(),
+        modbus: { coils: Array.from(modbus.coils.slice(0, 8)), discreteInputs: Array.from(modbus.discreteInputs.slice(0, 8)), holdingRegisters: Array.from(modbus.holdingRegisters.slice(0, 8)) }
+    });
+}
 
 function handleCycleCompleted(outputs, diag) {
     applyForcedVarsToBridge();
@@ -646,25 +829,9 @@ function handleCycleCompleted(outputs, diag) {
     const now = Date.now();
     if (now - lastCycleLogTime >= 500) lastCycleLogTime = now;
     if (wss.clients.size === 0) return;
-
-    const variables = [];
-    const pool = (engine.meta && (engine.meta.allVars || engine.meta.outputs)) || [];
-    const seen = new Set();
-    for (const field of pool) {
-        const upperName = String(field.name || '').toUpperCase();
-        if (!upperName || seen.has(upperName)) continue;
-        seen.add(upperName);
-        const forced = engine.forcedVars.has(upperName);
-        const val = forced ? engine.forcedVars.get(upperName) : freshOutputs[field.name];
-        variables.push({ name: field.name, iecType: field.iecType, varClass: field.varClass, isRetain: field.isRetain, offset: field.offset, value: val, forced });
+    for (const client of wss.clients) {
+        if (client.readyState === 1) client.send(makeClientPacket(client, diag, freshOutputs));
     }
-
-    const packet = JSON.stringify({
-        activeProject, isRunning: Boolean(engine.isRunning), isPaused: Boolean(engine.isPaused), telemetry: diag, variables,
-        plant: modbus.plant, plugin: pluginStatus, io: ioManager.getSnapshot(), ioMappings: ioManager.getMappingStatus(),
-        modbus: { coils: Array.from(modbus.coils.slice(0, 8)), discreteInputs: Array.from(modbus.discreteInputs.slice(0, 8)), holdingRegisters: Array.from(modbus.holdingRegisters.slice(0, 8)) }
-    });
-    for (const client of wss.clients) if (client.readyState === 1) client.send(packet);
 }
 
 async function watchPlcCycles() {
@@ -690,29 +857,15 @@ async function watchPlcCycles() {
     }
 }
 
-function buildWsPacket() {
+function buildWsPacket(client) {
     const diag = (typeof engine.getDiagnostics === 'function' ? engine.getDiagnostics() : null) || { tickSeq: 0, lastScanUs: 0, maxScanUs: 0, overrunCount: 0, targetCycleUs: 10000, lastJitterUs: 0, cpuLoadPct: 0 };
-    const variables = [];
-    if (engine.isRunning && engine.meta && engine.bridge) {
-        const freshOutputs = typeof engine.bridge.readOutputs === 'function' ? engine.bridge.readOutputs() : {};
-        const pool = engine.meta.allVars || engine.meta.outputs || [];
-        const seen = new Set();
-        for (const field of pool) {
-            const upperName = String(field.name || '').toUpperCase();
-            if (!upperName || seen.has(upperName)) continue;
-            seen.add(upperName);
-            const forced = engine.forcedVars.has(upperName);
-            const val = forced ? engine.forcedVars.get(upperName) : freshOutputs[field.name];
-            variables.push({ name: field.name, iecType: field.iecType, varClass: field.varClass, isRetain: field.isRetain, offset: field.offset, value: val, forced });
-        }
-    }
-    return JSON.stringify({ activeProject, isRunning: Boolean(engine.isRunning), isPaused: Boolean(engine.isPaused), telemetry: diag, variables, plugin: pluginStatus, io: ioManager.getSnapshot(), ioMappings: ioManager.getMappingStatus() });
+    const freshOutputs = engine.isRunning && engine.bridge && typeof engine.bridge.readOutputs === 'function' ? engine.bridge.readOutputs() : {};
+    return makeClientPacket(client, diag, freshOutputs);
 }
 
 function broadcastState() {
     if (wss.clients.size === 0) return;
-    const packet = buildWsPacket();
-    for (const client of wss.clients) if (client.readyState === 1) client.send(packet);
+    for (const client of wss.clients) if (client.readyState === 1) client.send(buildWsPacket(client));
 }
 
 (async () => {
