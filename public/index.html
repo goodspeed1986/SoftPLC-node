@@ -145,7 +145,14 @@ body.theme-light .splitter::after { background:#c7d2df; }
 .workspace-tab .tab-close:hover { opacity:1; background:rgba(120,150,190,.18); }
 .workspace-tab.active { box-shadow:inset 0 2px var(--blue); }
 
-</style></head>
+</style>
+<style id="declaration-line-number-styles">
+.decl-code-wrap{position:relative}
+.decl-code-wrap pre,.decl-code-wrap textarea{padding-left:56px!important}
+.decl-line-numbers{position:absolute;z-index:3;left:0;top:0;bottom:0;width:42px;overflow:hidden;box-sizing:border-box;padding:10px 8px 10px 0;border-right:1px solid var(--line);background:var(--panel);color:var(--muted);text-align:right;white-space:pre;font:12px/1.55 Consolas,"SFMono-Regular",monospace;pointer-events:none;user-select:none}
+body.theme-light .decl-line-numbers{background:#fbfcfe;color:#8995a5;border-right-color:#e4e9f0}
+</style>
+</head>
 <body>
 <header>
   <div class="brand"><span class="brand-mark">⚡</span> SoftPLC <span style="font-weight:500;color:#8190a4">IEC 61131-3</span></div>
@@ -166,9 +173,9 @@ body.theme-light .splitter::after { background:#c7d2df; }
   <section class="center">
     <div class="workspace-tabs" id="workspace-tabs" role="tablist" aria-label="Открытые объекты"><div class="workspace-tabs-empty">Открой объект в дереве проекта</div></div>
     <div class="editor-shell">
-      <div class="editor-breadcrumb"><b>PLC</b><span>›</span><b id="breadcrumb-project">Project</b><span>›</span><span>Program</span><span>›</span><b id="current-file-label">-</b><span class="breadcrumb-spacer"></span><button class="danger breadcrumb-delete" onclick="deleteCurrentFile()">Delete</button></div>
+      <div class="editor-breadcrumb"><b>PLC</b><span>›</span><b id="breadcrumb-project">Project</b><span>›</span><span id="breadcrumb-kind">Program</span><span>›</span><b id="current-file-label">-</b><span class="breadcrumb-spacer"></span><button class="danger breadcrumb-delete" onclick="deleteCurrentFile()">Delete</button></div>
       <div class="editor-stack">
-        <div class="declarations"><div class="section-head"><strong>VAR · Объявление переменных</strong><div style="display:flex;align-items:center;gap:8px"><span id="decl-count">0 variables</span><div class="mode-switch"><button id="mode-offline" class="active" onclick="setEditorMode('offline')">OFFLINE</button><button id="mode-online" onclick="setEditorMode('online')">ONLINE</button></div></div></div><div class="decl-code-wrap" id="decl-code-wrap"><pre id="decl-highlight" aria-hidden="true"></pre><textarea id="declaration-editor" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="VAR_INPUT\n    StartBtn : BOOL;\nEND_VAR"></textarea></div><div id="decl-online-view" class="decl-online-view"><div class="decl-scroll"><table><thead><tr><th>Variable</th><th>Class</th><th>Type</th><th>Address</th><th>Current value</th><th>Force / Write</th></tr></thead><tbody id="declaration-body"><tr><td colspan="6" class="hint">Ожидание данных Runtime.</td></tr></tbody></table></div></div></div>
+        <div class="declarations"><div class="section-head"><strong id="declaration-title">PROGRAM</strong><div style="display:flex;align-items:center;gap:8px"><span id="decl-count">0 variables</span><div class="mode-switch"><button id="mode-offline" class="active" onclick="setEditorMode('offline')">OFFLINE</button><button id="mode-online" onclick="setEditorMode('online')">ONLINE</button></div></div></div><div class="decl-code-wrap" id="decl-code-wrap"><div id="decl-line-numbers" class="decl-line-numbers" aria-hidden="true">1</div><pre id="decl-highlight" aria-hidden="true"></pre><textarea id="declaration-editor" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="VAR_INPUT\n    StartBtn : BOOL;\nEND_VAR"></textarea></div><div id="decl-online-view" class="decl-online-view"><div class="decl-scroll"><table><thead><tr><th>Variable</th><th>Class</th><th>Type</th><th>Address</th><th>Current value</th><th>Force / Write</th></tr></thead><tbody id="declaration-body"><tr><td colspan="6" class="hint">Ожидание данных Runtime.</td></tr></tbody></table></div></div></div>
         <div id="decl-splitter" class="splitter splitter-y" role="separator" aria-orientation="horizontal" aria-label="Изменить высоту объявления переменных"></div>
         <div class="code-pane"><div class="code-wrap" id="code-wrap"><pre id="editor-highlight" aria-hidden="true"></pre><textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="(* Код программы *)"></textarea></div></div>
       </div>
