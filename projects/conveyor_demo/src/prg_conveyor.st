@@ -19,7 +19,7 @@ VAR_INPUT
         Timer1 : TON;
         ADDER: REAL:= 2.0;
         ADDER2: REAL:=3.0;
-//        test_fb1 : test_fb;
+        test_fb1 : ggg;
 //dfgjgh
     END_VAR
 VAR_EXTERNAL

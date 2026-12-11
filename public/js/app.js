@@ -89,8 +89,33 @@ function renderTree(){
   }
   html+='</div>';$('project-tree').innerHTML=html;const projectLabel=$('tree-project-label');if(projectLabel)projectLabel.textContent=project;
 }
-function findPou(type,name){const key=String(name||'').toLowerCase();const list=type==='fb'?structure.functionBlocks:type==='functions'?structure.functions:structure.programs;return (list||[]).find(x=>String(x.name||'').toLowerCase()===key)}
-function selectPou(type,name){const obj=findPou(type,name);if(!obj){logMsg(`Объект ${name} не найден в структуре проекта`,'#ff6b78');return}const file=obj.file||obj.fileName;if(!file){logMsg(`Для ${name} сервер не вернул имя исходного файла`,'#ff6b78');return}selectFile(file);selectedTreeNode=`pou:${type}:${name}`;renderTree()}
+function findPou(type,name){
+  const key=String(name||'').toLowerCase();
+  const normalized=String(type||'').toLowerCase();
+  const list=normalized==='fb'||normalized==='function_block'||normalized==='functionblock'
+    ? structure.functionBlocks
+    : normalized==='functions'||normalized==='function'
+      ? structure.functions
+      : structure.programs;
+  return (list||[]).find(x=>String(x.name||'').toLowerCase()===key);
+}
+function resolvePouFile(type,name){
+  const obj=findPou(type,name);
+  const fromStructure=obj&&(obj.file||obj.fileName);
+  if(fromStructure&&files.some(f=>f.name===fromStructure))return fromStructure;
+  const keyword=String(type||'').toLowerCase()==='fb'?'FUNCTION_BLOCK':String(type||'').toLowerCase()==='functions'?'FUNCTION':'PROGRAM';
+  const escaped=String(name||'').replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  const re=new RegExp('\\b'+keyword+'\\s+'+escaped+'\\b','i');
+  const match=files.find(f=>re.test(stripIecComments(f.content||'')));
+  return match?.name||null;
+}
+function selectPou(type,name){
+  const file=resolvePouFile(type,name);
+  if(!file){logMsg(`Не удалось определить исходный файл ${name} (${type}). Проверьте структуру проекта и /api/files.`,'#ff6b78');return}
+  selectFile(file);
+  selectedTreeNode=`pou:${type}:${name}`;
+  renderTree();
+}
 
 // Multi-document tabs: one tab per opened POU/GVL/task/plugin/configuration node.
 const openWorkspaceTabs = [];
@@ -154,6 +179,9 @@ function bindWorkspaceTabEvents() {
 }
 
 function selectTreeNode(id){
+  // Flush the currently visible editor before changing documents or workspaces.
+  // This prevents the previous POU's DOM buffers from leaking into the next selection.
+  if(currentWorkspaceKind==='editor' && currentFile) saveCurrentToMemory();
   addWorkspaceTab(id);
   selectedTreeNode=id;hideTreeMenu();
   if(id.startsWith('file:')){selectFile(id.slice(5));return}
@@ -257,8 +285,26 @@ function renderEditor(){
   $('code-wrap').style.display='';
 }
 
-function saveCurrentToMemory(){let f=files.find(x=>x.name===currentFile);if(f){f.content=composeIecSource();sourceParts[currentFile]=splitIecSource(f.content)}}
-function selectFile(name){addWorkspaceTab('file:'+name);if(!files.some(f=>f.name===name)){logMsg(`Файл ${name} не найден в /api/files`,'#ff6b78');return}if(currentFile&&currentFile!==name)saveCurrentToMemory();currentFile=name;selectedTreeNode='file:'+name;showEditorWorkspace();renderTree();renderEditor()}
+function saveCurrentToMemory(){
+  const f=files.find(x=>x.name===currentFile);
+  if(!f||currentWorkspaceKind!=='editor')return;
+  const composed=composeIecSource();
+  f.content=composed;
+  sourceParts[currentFile]=splitIecSource(composed);
+}
+function selectFile(name){
+  const target=files.find(x=>x.name===name);
+  if(!target){logMsg(`Файл ${name} не найден в /api/files`,'#ff6b78');return}
+  // Save the old document before changing currentFile or activating the new tab.
+  if(currentFile&&currentFile!==name&&currentWorkspaceKind==='editor')saveCurrentToMemory();
+  if(!sourceParts[name])sourceParts[name]=splitIecSource(target.content||'');
+  addWorkspaceTab('file:'+name);
+  currentFile=name;
+  selectedTreeNode='file:'+name;
+  showEditorWorkspace();
+  renderTree();
+  renderEditor();
+}
 async function loadFiles(){
   const r=await apiFetch('/api/files'),d=await r.json();if(!r.ok)throw Error(d.error||`/api/files HTTP ${r.status}`);
   const incoming=d.files||[];files=incoming;structure=d.structure||{programs:[],tasks:[]};
