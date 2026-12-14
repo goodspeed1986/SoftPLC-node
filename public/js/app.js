@@ -184,7 +184,7 @@ function closeWorkspaceTab(id) {
     if(next){activeWorkspaceTabId=next.id;selectTreeNode(next.id);return;}
     activeWorkspaceTabId=null;
     currentFile=null; currentWorkspaceKind='project'; selectedTreeNode='project';
-    showObjectWorkspace('project'); renderTree();
+    showObjectWorkspace('project'); renderTree(); syncVariableSubscription();
   }
   renderWorkspaceTabs();
 }
@@ -350,9 +350,15 @@ function addConfiguredTask(){
   taskConfigData.tasks.push({name,interval:'T#20ms',priority:1,type:'Cycle',watchdogEnabled:false,watchdogTime:'T#100ms',watchdogSensitivity:1});
   selectedTaskName=name;renderTaskWorkspace();
 }
+function nextTaskInstanceName(taskName,programName){
+  const base=`Inst_${String(taskName).replace(/[^A-Za-z0-9_]/g,'_')}_${String(programName).replace(/[^A-Za-z0-9_]/g,'_')}`;
+  const used=new Set((taskConfigData.bindings||[]).map(b=>String(b.instanceName||'').toLowerCase()));
+  if(!used.has(base.toLowerCase()))return base;
+  let n=2;while(used.has(`${base}_${n}`.toLowerCase()))n++;return `${base}_${n}`;
+}
 function addTaskCall(){
   const programName=$('task-add-program')?.value;if(!programName||!selectedTaskName)return;
-  taskConfigData.bindings.push({taskName:selectedTaskName,programName});
+  taskConfigData.bindings.push({taskName:selectedTaskName,programName,instanceName:nextTaskInstanceName(selectedTaskName,programName)});
   renderTaskWorkspace();
 }
 function changeTaskCall(index){
@@ -363,6 +369,7 @@ function changeTaskCall(index){
   if(!next)return;
   if(!choices.some(x=>x.toLowerCase()===next.toLowerCase()))return alert('Такой PROGRAM не найден в проекте');
   target.programName=choices.find(x=>x.toLowerCase()===next.toLowerCase());
+  target.instanceName=nextTaskInstanceName(target.taskName,target.programName);
   renderTaskWorkspace();
 }
 function removeTaskCall(index){
@@ -432,6 +439,8 @@ function selectFile(name){
   showEditorWorkspace();
   renderTree();
   renderEditor();
+  // Every document switch must replace the active POU subscription immediately.
+  syncVariableSubscription();
 }
 async function loadFiles(){
   const r=await apiFetch('/api/files'),d=await r.json();if(!r.ok)throw Error(d.error||`/api/files HTTP ${r.status}`);
@@ -443,6 +452,8 @@ async function loadFiles(){
   }
   renderTree();renderTaskControls();
   if(selectedTreeNode.startsWith('file:')||selectedTreeNode.startsWith('pou:')){if(currentFile){showEditorWorkspace();renderEditor()}}else if(currentWorkspaceKind==='editor'&&currentFile){selectedTreeNode='file:'+currentFile;showEditorWorkspace();renderTree();renderEditor()}else if(currentWorkspaceKind!=='editor'){showObjectWorkspace(currentWorkspaceKind);renderTree()}else{showObjectWorkspace('project')}
+  // Project reload / compile / project switch must not leave a stale POU subscription.
+  syncVariableSubscription();
 }
 
 async function loadControllerConfig(){try{const r=await apiFetch('/api/controller');if(!r.ok)return;const d=await r.json();controllerConfig={ip:String(d.ip||'')};}catch(_){controllerConfig={ip:''}}}
@@ -459,6 +470,7 @@ async function bindExistingPrg(){let r=await apiFetch('/api/task/bind',{method:'
 async function deleteCurrentFile(){if(!currentFile||!confirm(`Удалить ${currentFile}?`))return;await apiFetch(`/api/files?name=${encodeURIComponent(currentFile)}`,{method:'DELETE'});markProjectDirty();currentFile=null;await loadFiles()}
 async function compileAndReload(){try{saveCurrentToMemory();for(let f of files){let r=await apiFetch('/api/files',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(f)});if(!r.ok)throw new Error(`Save ${f.name}: HTTP ${r.status}`)}logMsg('Сохранение файлов и запуск компилятора…','#0866f5');let r=await apiFetch('/api/compile',{method:'POST'}),d=await r.json();if(d.ok){projectDirty=false;appState.projectDirty=false;sourceParts={};await loadFiles();await refreshIoMappings();logMsg('[OK] Компиляция и онлайн-загрузка завершены. '+(d.log||'Compile complete'),'#16a36a');setEditorMode('online')}else logMsg('[ОШИБКА КОМПИЛЯЦИИ]\n'+d.error,'#d84b5b')}catch(e){logMsg('[ОШИБКА] '+e.message,'#d84b5b')}}
 async function runtimeAction(action){let r=await apiFetch('/api/runtime',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})}),d=await r.json();if(!d.ok)return logMsg(d.error,'#ff6b78');if(typeof d.isRunning==='boolean')updateRuntimeControls(d.isRunning,!!d.isPaused);logMsg(`Runtime: ${action}`,'#65b8ff')}
+async function runtimeToggle(){const badge=$('rt-state-badge');const paused=badge?.textContent==='PAUSED';const running=badge?.textContent==='RUNNING';return runtimeAction(running?'pause':'resume')}
 async function sysAction(action){let r=await apiFetch('/api/system',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})});let d=await r.json();if(!d.ok)logMsg(d.error,'#ff6b78')}
 async function refreshIoMappings(){try{let r=await apiFetch('/api/io-mappings'),d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||r.status);ioMappingData={mappings:d.mappings||[],channels:d.channels||[],variables:d.variables||[],status:d.status||[]};renderIoMappings();renderPluginChannels()}catch(e){$('io-mapping-status').textContent='I/O Mapping: '+e.message}}
 function addIoMapping(){let c=ioMappingData.channels[0],v=ioMappingData.variables.find(x=>x.direction==='input')||ioMappingData.variables[0];ioMappingData.mappings.push({channelId:c?String(c.id):'',variable:v?(v.fullPath||v.name):'',direction:'input',scale:1,offset:0,quality:{timeoutMs:2000,onBad:'HOLD',safeValue:0},enabled:true});renderIoMappings()}
@@ -467,7 +479,10 @@ async function saveIoMappings(){let rows=[...document.querySelectorAll('#io-mapp
 function renderWatchTable(){const body=$('watch-body');if(!body)return;body.innerHTML=liveVariables.length?liveVariables.map(v=>{const name=getRuntimeName(v),type=v.iecType||'?',value=v.value;const shown=value&&typeof value==='object'?JSON.stringify(value):String(value??'');return `<tr><td title="${ioEsc(name)}">${ioEsc(name)}</td><td>${ioEsc(type)}</td><td class="value-cell">${ioEsc(shown)}</td><td>${v.forced?'<span class="b-retain">FORCED</span>':''}<button class="var-expand" onclick='forceVar(${JSON.stringify(v.name)},${JSON.stringify(type)},${JSON.stringify(v.value)},${!!v.forced})'>${v.forced?'UNFORCE':'FORCE'}</button></td></tr>`}).join(''):'<tr><td colspan="4" class="hint">Ожидание переменных Runtime</td></tr>'}
 function handleRuntimeMessage(d){
   const {isRunning,isPaused,telemetry,variables,plugin,ioMappings}=d;
-  liveVariables=(editorMode==='online'&&currentWorkspaceKind==='editor'&&currentFile&&getPouIdentity(files.find(x=>x.name===currentFile)).keyword&&Array.isArray(variables))?variables:[];
+  const currentIdentity=currentFile?getPouIdentity(files.find(x=>x.name===currentFile)):null;
+  const packetPou=String(d.subscription?.pouName||'').toLowerCase();
+  const subscriptionMatches=!!currentIdentity?.keyword&&packetPou===String(currentIdentity.name||'').toLowerCase();
+  liveVariables=(editorMode==='online'&&currentWorkspaceKind==='editor'&&subscriptionMatches&&Array.isArray(variables))?variables:[];
   renderDeclarations();renderWatchTable();updateRuntimeControls(!!isRunning,!!isPaused);
   let wr=$('workspace-runtime-state');if(wr)wr.textContent=!isRunning?'STOPPED':isPaused?'PAUSED':'RUNNING';
   if(plugin)$('io-plugin-state').textContent=plugin.state||'unknown';
@@ -481,7 +496,7 @@ bindWorkspaceTabEvents();
 
 Object.assign(window,{
   closeWorkspaceTab,renderWorkspaceTabs,selectProject,createProject,exportProjectZip,importProjectZip,setEditorMode,deleteCurrentFile,compileAndReload,
-  switchRightTab,runtimeAction,sysAction,saveIoMappings,addIoMapping,selectTreeNode,openTreeMenu,runTreeMenuAction,
+  switchRightTab,runtimeAction,runtimeToggle,sysAction,saveIoMappings,addIoMapping,selectTreeNode,openTreeMenu,runTreeMenuAction,
   hideTreeMenu,createTreeObject,saveControllerConfig,bindWorkspaceTaskProgram,refreshIoMappings,toggleRuntimeExpansion,  selectConfiguredTask,addConfiguredTask,addTaskCall,changeTaskCall,removeTaskCall,moveTaskCall,removeSelectedTaskCall,moveSelectedTaskCall,openTaskCallPou,saveTaskConfiguration,
   forceVar,writeVar,createPou,createGvl,bindExistingPrg,deleteProject,selectFile
 });

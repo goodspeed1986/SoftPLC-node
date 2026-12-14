@@ -11,6 +11,7 @@ const { ModbusFieldBus } = require('./modbus');
 const { PluginHost } = require('./plugin-host');
 const { IoManager } = require('./io-manager');
 const { variableMatchesSubscription } = require('./telemetry-filter');
+const { makeTaskInstanceName, buildTaskResourceConfig } = require('./task-config-utils');
 
 const PORT = process.env.PORT || 3002;
 const PROJECTS_DIR = path.join(__dirname, 'projects');
@@ -19,24 +20,6 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 
 fs.mkdirSync(PROJECTS_DIR, { recursive: true });
 fs.mkdirSync(BUILDS_DIR, { recursive: true });
-
-
-const toMB = (bytes) => (bytes / 1024 / 1024).toFixed(2);
-
-function printMemoryUsage() {
-  const mem = process.memoryUsage();
-  const time = new Date().toLocaleTimeString();
-
-  console.log(
-    `[${time}] RSS: ${toMB(mem.rss)} MB | ` +
-    `Heap: ${toMB(mem.heapUsed)} / ${toMB(mem.heapTotal)} MB | ` +
-    `External: ${toMB(mem.external)} MB`
-  );
-}
-
-// Первый замер сразу при старте, далее — каждые 10 секунд
-printMemoryUsage();
-const timer = setInterval(printMemoryUsage, 10_000);
 
 function listProjects() {
     return fs.readdirSync(PROJECTS_DIR, { withFileTypes: true })
@@ -206,8 +189,9 @@ function saveTaskConfiguration(projectName, srcDir, payload) {
         const programName = String(b.programName || '').trim();
         if (!taskNames.has(taskName.toLowerCase())) throw new Error(`Неизвестная задача: ${taskName}`);
         if (!programNames.has(programName.toLowerCase())) throw new Error(`PROGRAM не найден: ${programName}`);
+        const task = safeTasks.find(x => x.name.toLowerCase() === taskName.toLowerCase());
         const p = structure.programs.find(x => x.name.toLowerCase() === programName.toLowerCase());
-        return { taskName, programName: p.name };
+        return { taskName: task.name, programName: p.name, instanceName: String(b.instanceName || '').trim() };
     });
     let configFile = fs.readdirSync(srcDir).filter(f => /\.st$/i.test(f)).find(f => {
         const text = fs.readFileSync(path.join(srcDir, f), 'utf8');
@@ -216,21 +200,9 @@ function saveTaskConfiguration(projectName, srcDir, payload) {
     if (!configFile) throw new Error('Не найден IEC CONFIGURATION/RESOURCE файл');
     const configPath = path.join(srcDir, configFile);
     let text = fs.readFileSync(configPath, 'utf8');
-    const resourceMatch = text.match(/RESOURCE\s+([A-Za-z_]\w*)\s+ON\s+([A-Za-z_]\w*)\s*([\s\S]*?)END_RESOURCE/i);
-    if (!resourceMatch) throw new Error('В CONFIGURATION не найден RESOURCE');
-    const resourceBody = resourceMatch[3];
-    const nonTaskLines = resourceBody.split(/\r?\n/).filter(line =>
-        !/^\s*TASK\s+[A-Za-z_]\w*\s*\(/i.test(line) &&
-        !/^\s*PROGRAM\s+[A-Za-z_]\w*\s+WITH\s+[A-Za-z_]\w*\s*:/i.test(line)
-    );
-    const taskLines = safeTasks.map(t => `        TASK ${t.name}(INTERVAL := ${t.interval}, PRIORITY := ${t.priority});`);
-    const bindingLines = safeBindings.map((b, i) => {
-        const instance = `Inst_${b.taskName}_${b.programName}`.replace(/[^A-Za-z0-9_]/g, '_');
-        return `        PROGRAM ${instance} WITH ${b.taskName} : ${b.programName};`;
-    });
-    const body = [...nonTaskLines.filter(x => x.trim()), ...taskLines, ...bindingLines].join('\n');
-    const replacement = `RESOURCE ${resourceMatch[1]} ON ${resourceMatch[2]}\n${body}\n    END_RESOURCE`;
-    text = text.replace(resourceMatch[0], replacement);
+    const built = buildTaskResourceConfig(text, safeTasks, safeBindings);
+    text = built.configText;
+    const bindingsWithInstances = built.bindings;
     fs.writeFileSync(configPath, text, 'utf8');
     const sidecar = {
         tasks: safeTasks.map(t => ({
@@ -240,7 +212,7 @@ function saveTaskConfiguration(projectName, srcDir, payload) {
             watchdogSensitivity: Math.max(1, Number(t.watchdogSensitivity) || 1),
             type: 'Cycle'
         })),
-        bindings: safeBindings
+        bindings: bindingsWithInstances
     };
     fs.writeFileSync(getTaskSettingsPath(projectName), JSON.stringify(sidecar, null, 2) + '\n', 'utf8');
     return { ...sidecar, structure: scanProjectStructure(srcDir) };
@@ -362,7 +334,8 @@ function bindProgramToTask(srcDir, taskName, programName) {
         cfgText = cfgText.replace(resourceMatch[0], `${resourceMatch[0]}\n        TASK ${task}(INTERVAL := T#20ms, PRIORITY := 2);\n`);
     }
 
-    const instName = `Inst_${task}_${program}`;
+    const existingNames = new Set((structure.taskBindings || []).map(x => String(x.instanceName || '').toLowerCase()));
+    const instName = makeTaskInstanceName(task, program, existingNames);
     const escapeRegExp = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const existingBindRe = new RegExp(
         `^[\\t ]*PROGRAM\\s+[a-zA-Z0-9_]+\\s+WITH\\s+${escapeRegExp(task)}\\s*:\\s*${escapeRegExp(program)}\\s*;`,
@@ -606,7 +579,7 @@ const server = http.createServer(async (req, res) => {
                     watchdogEnabled: Boolean(extra.watchdogEnabled), watchdogTime: extra.watchdogTime || 'T#100ms',
                     watchdogSensitivity: extra.watchdogSensitivity || 1, type: extra.type || 'Cycle' };
             });
-            const bindings = structure.taskBindings || saved.bindings || [];
+            const bindings = (structure.taskBindings && structure.taskBindings.length) ? structure.taskBindings : (saved.bindings || []);
             return sendJson(res, 200, { ok: true, tasks, bindings, programs: structure.programs || [] });
         }
         if (req.method === 'POST' && url.pathname === '/api/tasks') {
