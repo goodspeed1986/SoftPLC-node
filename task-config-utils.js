@@ -28,6 +28,12 @@ function mergeTaskDefinitions(...groups) {
     return Array.from(merged.values());
 }
 
+/** Resolve the task list. Explicit replacement is used by the task editor when deleting tasks. */
+function resolveTaskDefinitions(structureTasks, savedTasks, submittedTasks, replaceTasks = false) {
+    if (replaceTasks) return mergeTaskDefinitions(Array.isArray(submittedTasks) ? submittedTasks : []);
+    return mergeTaskDefinitions(structureTasks, savedTasks, submittedTasks);
+}
+
 /** Rebuild only TASK and PROGRAM instance declarations inside RESOURCE. */
 function buildTaskResourceConfig(configText, tasks, bindings) {
     const resourceMatch = String(configText || '').match(/RESOURCE\s+([A-Za-z_]\w*)\s+ON\s+([A-Za-z_]\w*)\s*([\s\S]*?)END_RESOURCE/i);
@@ -55,4 +61,4 @@ function buildTaskResourceConfig(configText, tasks, bindings) {
     return { configText: String(configText).replace(resourceMatch[0], replacement), bindings: bindingsWithInstances };
 }
 
-module.exports = { makeTaskInstanceName, mergeTaskDefinitions, buildTaskResourceConfig };
+module.exports = { makeTaskInstanceName, mergeTaskDefinitions, resolveTaskDefinitions, buildTaskResourceConfig };

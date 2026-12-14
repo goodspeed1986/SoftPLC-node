@@ -4,6 +4,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
+const os = require('os');
 const { WebSocketServer } = require('ws');
 const AdmZip = require('adm-zip');
 const { SoftPlcEngine } = require('./index');
@@ -11,7 +12,7 @@ const { ModbusFieldBus } = require('./modbus');
 const { PluginHost } = require('./plugin-host');
 const { IoManager } = require('./io-manager');
 const { variableMatchesSubscription } = require('./telemetry-filter');
-const { makeTaskInstanceName, mergeTaskDefinitions, buildTaskResourceConfig } = require('./task-config-utils');
+const { makeTaskInstanceName, resolveTaskDefinitions, buildTaskResourceConfig } = require('./task-config-utils');
 
 const PORT = process.env.PORT || 3002;
 const PROJECTS_DIR = path.join(__dirname, 'projects');
@@ -172,13 +173,13 @@ function saveTaskConfiguration(projectName, srcDir, payload) {
     const bindings = Array.isArray(payload.bindings) ? payload.bindings : [];
     const structure = scanProjectStructure(srcDir);
     const savedSettings = readTaskSettings(projectName);
-    // The UI currently edits/adds tasks but does not expose task deletion. Merge the
-    // submitted list with both persisted sources so a partial client payload cannot
-    // silently erase other TASK declarations from CONFIGURATION.
-    const tasks = mergeTaskDefinitions(
+    // Ordinary saves merge partial client payloads to protect existing tasks.
+    // The task editor opts into exact replacement only after an explicit user deletion.
+    const tasks = resolveTaskDefinitions(
         structure.tasks,
         savedSettings.tasks,
-        Array.isArray(payload.tasks) ? payload.tasks : []
+        Array.isArray(payload.tasks) ? payload.tasks : [],
+        payload.replaceTasks === true
     );
     if (!tasks.length) throw new Error('В проекте должна остаться хотя бы одна TASK');
     const safeTasks = tasks.map(t => {
@@ -247,12 +248,10 @@ function scanProjectStructure(srcDir) {
         const content = fs.readFileSync(fullPath, 'utf8');
         const clean = stripStComments(content);
         const isConfig = /\bCONFIGURATION\b/i.test(clean) && /\bRESOURCE\b/i.test(clean);
-        const isGvl = /\.gvl$/i.test(fileName) || /\bVAR_GLOBAL\b/i.test(clean);
-        // Keep CONFIGURATION task bindings out of POU declaration scanning:
-        // `PROGRAM MainInst WITH MainTask : PRG_X;` is an instance binding, not a POU.
-        const pouScanText = isConfig
-            ? clean.replace(/\bCONFIGURATION\b[\s\S]*?\bEND_CONFIGURATION\b/gi, '')
-            : clean;
+        // config.st is a controller resource/task schedule, never a POU or GVL,
+        // even when it contains VAR_GLOBAL declarations or PROGRAM instance bindings.
+        const isGvl = !isConfig && (/\.gvl$/i.test(fileName) || /\bVAR_GLOBAL\b/i.test(clean));
+        const pouScanText = isConfig ? '' : clean;
 
         let m;
         const taskRe = /\bTASK\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([^)]*)\)/gi;
@@ -267,6 +266,8 @@ function scanProjectStructure(srcDir) {
             while ((m = bindRe.exec(clean)) !== null) {
                 taskBindings.push({ instanceName: m[1], taskName: m[2], programName: m[3], file: fileName });
             }
+            // Do not interpret CONFIGURATION metadata or declarations as POU/GVL objects.
+            continue;
         }
 
         if (isGvl) {
@@ -773,6 +774,32 @@ let cycleWatcherActive = false;
 let lastObservedOutSeq = 0;
 let lastCycleLogTime = 0;
 
+let processCpuPrevious = process.cpuUsage();
+let processCpuPreviousAt = process.hrtime.bigint();
+let processMetricsSnapshot = { processCpuPct: 0, rssBytes: process.memoryUsage().rss, heapUsedBytes: process.memoryUsage().heapUsed };
+let processMetricsLastSampleAt = 0;
+function sampleProcessMetrics() {
+    const now = Date.now();
+    // All clients in one telemetry interval receive the same process sample.
+    if (now - processMetricsLastSampleAt < 200) return processMetricsSnapshot;
+    const currentAt = process.hrtime.bigint();
+    const elapsedUs = Number(currentAt - processCpuPreviousAt) / 1000;
+    const cpuDelta = process.cpuUsage(processCpuPrevious);
+    const cpuUs = cpuDelta.user + cpuDelta.system;
+    const cpuCount = Math.max(1, (os.cpus() || []).length);
+    const processCpuPct = elapsedUs > 0 ? Math.min(100, (cpuUs / elapsedUs / cpuCount) * 100) : 0;
+    const memory = process.memoryUsage();
+    processMetricsSnapshot = {
+        processCpuPct: Number(processCpuPct.toFixed(1)),
+        rssBytes: memory.rss,
+        heapUsedBytes: memory.heapUsed
+    };
+    processCpuPrevious = process.cpuUsage();
+    processCpuPreviousAt = currentAt;
+    processMetricsLastSampleAt = now;
+    return processMetricsSnapshot;
+}
+
 function collectRuntimeVariables(freshOutputs) {
     const variables = [];
     const pool = (engine.meta && (engine.meta.allVars || engine.meta.outputs)) || [];
@@ -809,7 +836,7 @@ function makeClientPacket(client, diag, freshOutputs) {
     const variables = subscription ? allVariables.filter(v => variableMatchesSubscription(v, subscription)) : [];
     return JSON.stringify({
         activeProject, isRunning: Boolean(engine.isRunning), isPaused: Boolean(engine.isPaused),
-        telemetry: diag, variables, subscription: subscription ? { pouName: subscription.pouName || '' } : null,
+        telemetry: { ...diag, ...sampleProcessMetrics() }, variables, subscription: subscription ? { pouName: subscription.pouName || '' } : null,
         plant: modbus.plant, plugin: pluginStatus, io: ioManager.getSnapshot(), ioMappings: ioManager.getMappingStatus(),
         modbus: { coils: Array.from(modbus.coils.slice(0, 8)), discreteInputs: Array.from(modbus.discreteInputs.slice(0, 8)), holdingRegisters: Array.from(modbus.holdingRegisters.slice(0, 8)) }
     });

@@ -64,7 +64,7 @@ END_VAR
 CNT:=CNT+REAL_TO_INT(ADDER2);
 CNT1:=CNT1+ADDER2;
 TEST1:= TEST1 + 0.2;
-             
+test_fb1();
 Timer1(IN:=StartBtn, PT:= T#2s);
     IF Fault OR StopBtn THEN
         Running := FALSE;

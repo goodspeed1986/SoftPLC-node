@@ -319,6 +319,7 @@ function renderTaskWorkspace(){
       <label style="min-width:80px">Task</label>
       <select id="task-config-select" style="min-width:220px" onchange="selectConfiguredTask(this.value)">${taskOptions||'<option value="">Нет задач</option>'}</select>
       <button onclick="addConfiguredTask()">＋ Add Task</button>
+      <button class="small danger" onclick="deleteConfiguredTask()" ${task&&tasks.length>1?'':'disabled'} title="Удалить выбранную задачу">Удалить Task</button>
       <button class="primary" onclick="saveTaskConfiguration()" ${task?'':'disabled'}>Save</button>
     </div>
     ${task?`<div class="workspace-grid" style="grid-template-columns:repeat(2,minmax(180px,1fr));gap:14px">
@@ -349,6 +350,32 @@ function addConfiguredTask(){
   if(taskConfigData.tasks.some(t=>t.name.toLowerCase()===name.toLowerCase()))return alert('Задача с таким именем уже существует');
   taskConfigData.tasks.push({name,interval:'T#20ms',priority:1,type:'Cycle',watchdogEnabled:false,watchdogTime:'T#100ms',watchdogSensitivity:1});
   selectedTaskName=name;renderTaskWorkspace();
+}
+async function deleteConfiguredTask(){
+  const task=taskConfigData.tasks.find(t=>String(t.name).toLowerCase()===String(selectedTaskName).toLowerCase());
+  if(!task)return;
+  if(taskConfigData.tasks.length<=1)return alert('Нельзя удалить последнюю задачу. В RESOURCE должна остаться хотя бы одна TASK.');
+  const calls=taskConfigData.bindings.filter(b=>String(b.taskName).toLowerCase()===String(task.name).toLowerCase()).length;
+  const details=calls?` Вместе с ней будут удалены ${calls} привяз(ки) PROGRAM.`:'';
+  if(!confirm(`Удалить задачу ${task.name}?${details} Задача и её привязки будут сразу удалены из CONFIGURATION.`))return;
+  // Preserve edits in the selected task before creating the exact replacement list.
+  task.priority=Number($('task-priority')?.value??task.priority);
+  task.interval=String($('task-interval')?.value??task.interval).trim();
+  task.watchdogEnabled=Boolean($('task-watchdog-enabled')?.checked??task.watchdogEnabled);
+  task.watchdogTime=String($('task-watchdog-time')?.value??task.watchdogTime).trim();
+  task.watchdogSensitivity=Number($('task-watchdog-sensitivity')?.value??task.watchdogSensitivity)||1;
+  const previous={tasks:taskConfigData.tasks,bindings:taskConfigData.bindings};
+  taskConfigData.tasks=taskConfigData.tasks.filter(t=>String(t.name).toLowerCase()!==String(task.name).toLowerCase());
+  taskConfigData.bindings=taskConfigData.bindings.filter(b=>String(b.taskName).toLowerCase()!==String(task.name).toLowerCase());
+  try{
+    const r=await apiFetch('/api/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tasks:taskConfigData.tasks,bindings:taskConfigData.bindings,replaceTasks:true})});
+    const d=await r.json();
+    if(!r.ok||!d.ok)throw new Error(d.error||'Не удалось удалить задачу');
+    taskConfigData.tasks=d.tasks||taskConfigData.tasks;taskConfigData.bindings=d.bindings||taskConfigData.bindings;
+    structure=d.structure||structure;selectedTaskName=taskConfigData.tasks[0]?.name||'';
+    markProjectDirty();renderTree();renderTaskWorkspace();
+    logMsg(`TASK ${task.name} и её привязки удалены из CONFIGURATION. Требуется компиляция и загрузка проекта.`,'#42d392');
+  }catch(e){taskConfigData= {...taskConfigData,...previous};renderTaskWorkspace();alert(e.message)}
 }
 function nextTaskInstanceName(taskName,programName){
   const base=`Inst_${String(taskName).replace(/[^A-Za-z0-9_]/g,'_')}_${String(programName).replace(/[^A-Za-z0-9_]/g,'_')}`;
@@ -396,7 +423,7 @@ async function saveTaskConfiguration(){
   task.priority=Number($('task-priority').value);task.interval=$('task-interval').value.trim();
   task.watchdogEnabled=$('task-watchdog-enabled').checked;task.watchdogTime=$('task-watchdog-time').value.trim();
   task.watchdogSensitivity=Number($('task-watchdog-sensitivity').value)||1;
-  const payload={tasks:taskConfigData.tasks,bindings:taskConfigData.bindings};
+  const payload={tasks:taskConfigData.tasks,bindings:taskConfigData.bindings,replaceTasks:true};
   const r=await apiFetch('/api/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
   const d=await r.json();if(!r.ok||!d.ok)return alert(d.error||'Не удалось сохранить Task Configuration');
   taskConfigData.tasks=d.tasks||taskConfigData.tasks;taskConfigData.bindings=d.bindings||taskConfigData.bindings;
@@ -487,7 +514,7 @@ function handleRuntimeMessage(d){
   let wr=$('workspace-runtime-state');if(wr)wr.textContent=!isRunning?'STOPPED':isPaused?'PAUSED':'RUNNING';
   if(plugin)$('io-plugin-state').textContent=plugin.state||'unknown';
   if(Array.isArray(ioMappings)){ioMappingData.status=ioMappings;renderIoMappings()}
-  if(telemetry){$('t-seq').textContent=telemetry.tickSeq??0;$('t-scan').textContent=(telemetry.lastScanUs??0)+' µs';$('t-cpu').textContent=(telemetry.cpuLoadPct??0)+'%';$('t-jit').textContent=(telemetry.lastJitterUs??0)+' µs';$('t-ovr').textContent=telemetry.overrunCount??0;$('rt-target').textContent=(telemetry.targetCycleUs??0)+' µs';$('rt-last-scan').textContent=(telemetry.lastScanUs??0)+' µs';$('rt-max-scan').textContent=(telemetry.maxScanUs??0)+' µs';$('rt-jitter').textContent=(telemetry.lastJitterUs??0)+' µs';$('rt-overruns').textContent=telemetry.overrunCount??0}
+  if(telemetry){$('t-seq').textContent=telemetry.tickSeq??0;$('t-scan').textContent=(telemetry.lastScanUs??0)+' µs';$('t-cpu').textContent=(telemetry.cpuLoadPct??0)+'%';$('t-proc-cpu').textContent=(telemetry.processCpuPct??0)+'%';$('t-mem').textContent=((telemetry.rssBytes||0)/1048576).toFixed(1)+' MB';$('t-jit').textContent=(telemetry.lastJitterUs??0)+' µs';$('t-ovr').textContent=telemetry.overrunCount??0;$('rt-target').textContent=(telemetry.targetCycleUs??0)+' µs';$('rt-last-scan').textContent=(telemetry.lastScanUs??0)+' µs';$('rt-max-scan').textContent=(telemetry.maxScanUs??0)+' µs';$('rt-jitter').textContent=(telemetry.lastJitterUs??0)+' µs';$('rt-overruns').textContent=telemetry.overrunCount??0}
 }
 bindEditorEvents({$,handleEditorKeydown,markProjectDirty,saveCurrentToMemory,renderDeclarations,syncEditorScroll,syncDeclarationScroll,highlightStructuredText,renderDeclarationLineNumbers});
 
@@ -497,7 +524,7 @@ bindWorkspaceTabEvents();
 Object.assign(window,{
   closeWorkspaceTab,renderWorkspaceTabs,selectProject,createProject,exportProjectZip,importProjectZip,setEditorMode,deleteCurrentFile,compileAndReload,
   switchRightTab,runtimeAction,runtimeToggle,sysAction,saveIoMappings,addIoMapping,selectTreeNode,openTreeMenu,runTreeMenuAction,
-  hideTreeMenu,createTreeObject,saveControllerConfig,bindWorkspaceTaskProgram,refreshIoMappings,toggleRuntimeExpansion,  selectConfiguredTask,addConfiguredTask,addTaskCall,changeTaskCall,removeTaskCall,moveTaskCall,removeSelectedTaskCall,moveSelectedTaskCall,openTaskCallPou,saveTaskConfiguration,
+  hideTreeMenu,createTreeObject,saveControllerConfig,bindWorkspaceTaskProgram,refreshIoMappings,toggleRuntimeExpansion,  selectConfiguredTask,addConfiguredTask,deleteConfiguredTask,addTaskCall,changeTaskCall,removeTaskCall,moveTaskCall,removeSelectedTaskCall,moveSelectedTaskCall,openTaskCallPou,saveTaskConfiguration,
   forceVar,writeVar,createPou,createGvl,bindExistingPrg,deleteProject,selectFile
 });
 

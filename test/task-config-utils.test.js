@@ -61,3 +61,38 @@ test('submitted task settings update existing task without removing other tasks'
     assert.equal(merged[0].priority, 3);
     assert.equal(merged[1].interval, 'T#100ms');
 });
+
+
+test('explicit task replacement removes tasks omitted from submitted list', () => {
+    const { resolveTaskDefinitions } = require('../task-config-utils');
+    const resolved = resolveTaskDefinitions(
+        [{ name: 'MainTask' }, { name: 'SlowTask' }],
+        [{ name: 'MainTask' }, { name: 'SlowTask' }],
+        [{ name: 'MainTask', interval: 'T#10ms' }],
+        true
+    );
+    assert.deepEqual(resolved.map(t => t.name), ['MainTask']);
+});
+
+test('partial saves still preserve tasks unless replacement is explicitly requested', () => {
+    const { resolveTaskDefinitions } = require('../task-config-utils');
+    const resolved = resolveTaskDefinitions(
+        [{ name: 'MainTask' }, { name: 'SlowTask' }],
+        [],
+        [{ name: 'MainTask', interval: 'T#20ms' }],
+        false
+    );
+    assert.deepEqual(resolved.map(t => t.name), ['MainTask', 'SlowTask']);
+});
+
+test('removing a task removes its TASK declaration and PROGRAM instances from RESOURCE', () => {
+    const { buildTaskResourceConfig } = require('../task-config-utils');
+    const source = `CONFIGURATION C\nRESOURCE R ON PLC\n  TASK Keep(INTERVAL := T#10ms, PRIORITY := 1);\n  TASK RemoveMe(INTERVAL := T#20ms, PRIORITY := 1);\n  PROGRAM KeepInst WITH Keep : PRG_Keep;\n  PROGRAM RemoveInst WITH RemoveMe : PRG_Remove;\nEND_RESOURCE\nEND_CONFIGURATION`;
+    const result = buildTaskResourceConfig(source,
+        [{ name: 'Keep', interval: 'T#10ms', priority: 1 }],
+        [{ taskName: 'Keep', programName: 'PRG_Keep', instanceName: 'KeepInst' }]);
+    assert.match(result.configText, /TASK Keep\(/);
+    assert.doesNotMatch(result.configText, /TASK RemoveMe\(/);
+    assert.match(result.configText, /PROGRAM KeepInst WITH Keep : PRG_Keep;/);
+    assert.doesNotMatch(result.configText, /RemoveInst|PRG_Remove/);
+});
