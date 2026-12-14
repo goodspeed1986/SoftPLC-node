@@ -21,14 +21,12 @@ VAR_INPUT
         ADDER2: REAL:=3.0;
         test_fb1 : ggg;
 //dfgjgh
+    Inst_R_TRIG : R_TRIG;
+    Inst_TOF : TOF;
     END_VAR
 VAR_EXTERNAL
    gStart1 : BOOL;
   
-END_VAR
-
-VAR
-    Inst_TOF : TOF;
 END_VAR
 
 CNT:=CNT+REAL_TO_INT(ADDER2);
@@ -44,5 +42,6 @@ Timer1(IN:=StartBtn, PT:= T#2s);
     END_IF;
     Motor := Running AND NOT Fault;
     Alarm := Fault;
+Inst_R_TRIG(CLK := FALSE);
 
 END_PROGRAM

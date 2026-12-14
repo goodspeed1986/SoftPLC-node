@@ -4,6 +4,7 @@ import { bindEditorEvents } from './core/events.js';
 import { applyWorkspaceVisibility } from './core/workspace.js';
 import { stripIecComments, splitIecSource, highlightStructuredText } from './editor/syntax.js';
 import { handleEditorKeydown } from './editor/editor.js';
+import { insertDeclarationIntoVarSection, insertCodeOnNextLine } from './editor/library-insert.js';
 import { getDefaultValue, parseDeclBuffer } from './editor/declarations.js';
 import { getRuntimeName } from './online/watch-table.js';
 import { createForceActions } from './online/force.js';
@@ -65,13 +66,13 @@ function syncDeclarationScroll(){let e=$('declaration-editor'),p=$('decl-highlig
 function syncEditorScroll(){let e=$('editor'),p=$('editor-highlight'),g=$('editor-line-numbers');p.scrollTop=e.scrollTop;p.scrollLeft=e.scrollLeft;if(g)g.scrollTop=e.scrollTop}
 let selectedTreeNode='project',currentWorkspaceKind='editor';
 const TREE_CATEGORIES=[
+  {id:'library',label:'Library',icon:'▧',title:'Libraries'},
   {id:'fb',label:'FB',icon:'▣',title:'Function Blocks'},
   {id:'prg',label:'PRG',icon:'▤',title:'Programs'},
   {id:'gvl',label:'GVL',icon:'▦',title:'Global Variables'},
   {id:'tasks',label:'Tasks',icon:'☷',title:'Tasks'},
   {id:'plugins',label:'Plugins',icon:'🔌',title:'Plugins'},
-  {id:'functions',label:'Functions',icon:'ƒ',title:'Functions'},
-  {id:'library',label:'Library',icon:'▧',title:'Libraries'}
+  {id:'functions',label:'Functions',icon:'ƒ',title:'Functions'}
 ];
 function treeNode(id,label,icon,depth=0,active=false,meta=''){return createTreeNodeMarkup({id,label,icon,depth,active,meta,ioEsc})}
 function renderTree(){
@@ -318,9 +319,9 @@ async function deleteUserLibraryFb(name){if(!confirm(`Удалить ${name} и�
 function beginLibraryInsert(el){const kind=el.dataset.libraryKind,name=el.dataset.libraryName;libraryPending={kind,name,call:el.dataset.libraryCall||'',source:el.dataset.librarySource||'',dropOffset:el.dataset.dropOffset!==undefined?Number(el.dataset.dropOffset):null};$('library-name-title').textContent=kind==='fn'?'Вставить вызов функции':'Объявить экземпляр функционального блока';$('library-element-name').value=kind==='fn'?'Result_'+name:'Inst_'+name;$('library-result-type-wrap').hidden=kind!=='fn';$('library-arguments-wrap').hidden=kind!=='fn';const args=/^(MAX|MIN)$/i.test(name)?'0.0, 0.0':/^LIMIT$/i.test(name)?'0.0, 0.0, 100.0':/^SEL$/i.test(name)?'FALSE, 0.0, 1.0':/^MUX$/i.test(name)?'0, 0.0, 1.0':/^(CONCAT|INSERT|DELETE|REPLACE|FIND|LEFT|RIGHT|MID)$/i.test(name)?"''":'0.0';$('library-arguments').value=args;$('library-element-hint').textContent=kind==='fn'?'Имя переменной результата и аргументы. В объявление добавится переменная, вызов попадёт в ST в позицию курсора.':'Имя экземпляра FB. Экземпляр будет объявлен в верхней секции объявлений, вызов вставится в ST в позицию курсора.';$('library-name-modal').hidden=false;$('library-element-name').focus()}
 
 function closeLibraryNameDialog(){$('library-name-modal').hidden=true;libraryPending=null}
-function insertDeclaration(declaration){const de=$('declaration-editor');let text=de.value.replace(/\s*$/,'');const block=`VAR\n    ${declaration}\nEND_VAR`;de.value=text?text+'\n\n'+block+'\n':block+'\n';}
+function insertDeclaration(declaration){const de=$('declaration-editor');de.value=insertDeclarationIntoVarSection(de.value,declaration);}
 
-function insertCodeAtCursor(code,offset=null){const ed=$('editor');const start=offset===null?ed.selectionStart:offset;const end=offset===null?ed.selectionEnd:offset;const before=ed.value.slice(0,start),after=ed.value.slice(end);const prefix=before&&!before.endsWith('\n')?'\n':'';const suffix=after&&!after.startsWith('\n')?'\n':'';ed.value=before+prefix+code+suffix+after;const cursor=(before+prefix+code+suffix).length;ed.focus();ed.setSelectionRange(cursor,cursor);}
+function insertCodeAtCursor(code,offset=null){const ed=$('editor');const at=offset===null?ed.selectionStart:offset;const result=insertCodeOnNextLine(ed.value,code,at);ed.value=result.value;ed.focus();ed.setSelectionRange(result.cursor,result.cursor);}
 async function confirmLibraryInsert(){if(!libraryPending)return;const id=$('library-element-name').value.trim();if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(id))return alert('Введите корректный IEC-идентификатор');const item=libraryPending;let decl='',call='';if(item.kind==='fn'){const resultType=$('library-result-type').value,args=$('library-arguments').value.trim();decl=`${id} : ${resultType};`;call=`${id} := ${item.name}(${args});`}else{if(item.kind==='user'){const fileName=item.name+'.st';const save=await apiFetch('/api/files',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:fileName,content:item.source})});const sd=await save.json();if(!sd.ok)return alert(sd.error||'Не удалось добавить FB в проект');await loadFiles()}decl=`${id} : ${item.name};`;const args=item.call.includes('(')?item.call.slice(item.call.indexOf('(')+1,item.call.lastIndexOf(')')):'';call=`${id}(${args});`}
  if(!currentFile||currentWorkspaceKind!=='editor')return alert('Сначала откройте PRG, FB или Function в редакторе.');insertDeclaration(decl);insertCodeAtCursor(call,item.dropOffset);highlightStructuredText($('declaration-editor').value,$('decl-highlight'),'declarations');highlightStructuredText($('editor').value,$('editor-highlight'),'code');renderDeclarationLineNumbers();renderCodeLineNumbers();saveCurrentToMemory();markProjectDirty();syncDeclarationScroll();syncEditorScroll();closeLibraryNameDialog();}
 
@@ -575,7 +576,7 @@ function handleRuntimeMessage(d){
 }
 document.addEventListener('dragstart',e=>{const el=e.target.closest('.library-entry,.library-tree-entry');if(!el)return;e.dataTransfer.setData('application/x-softplc-library',JSON.stringify({kind:el.dataset.libraryKind,name:el.dataset.libraryName,call:el.dataset.libraryCall||'',source:el.dataset.librarySource||''}));e.dataTransfer.effectAllowed='copy'});
 $('editor')?.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('application/x-softplc-library')){e.preventDefault();e.dataTransfer.dropEffect='copy'}});
-$('editor')?.addEventListener('drop',e=>{if(!e.dataTransfer.types.includes('application/x-softplc-library'))return;e.preventDefault();try{const x=JSON.parse(e.dataTransfer.getData('application/x-softplc-library'));const fake=document.createElement('div');Object.assign(fake.dataset,{libraryKind:x.kind,libraryName:x.name,libraryCall:x.call,librarySource:x.source,dropOffset:String(document.caretRangeFromPoint?.(e.clientX,e.clientY)?.startOffset??$('editor').selectionStart)});beginLibraryInsert(fake)}catch(_){}});
+$('editor')?.addEventListener('drop',e=>{if(!e.dataTransfer.types.includes('application/x-softplc-library'))return;e.preventDefault();try{const x=JSON.parse(e.dataTransfer.getData('application/x-softplc-library'));const fake=document.createElement('div');Object.assign(fake.dataset,{libraryKind:x.kind,libraryName:x.name,libraryCall:x.call,librarySource:x.source,dropOffset:String($('editor').selectionStart)});beginLibraryInsert(fake)}catch(_){}});
 document.addEventListener('click',e=>{const el=e.target.closest('.library-tree-entry');if(!el)return;beginLibraryInsert(el)});
 bindEditorEvents({$,handleEditorKeydown,markProjectDirty,saveCurrentToMemory,renderDeclarations,syncEditorScroll,syncDeclarationScroll,highlightStructuredText,renderDeclarationLineNumbers,renderCodeLineNumbers});
 

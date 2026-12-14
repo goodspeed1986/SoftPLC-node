@@ -104,8 +104,9 @@ void PRG_CONVEYOR_init__(PRG_CONVEYOR *data__, BOOL retain) {
   __INIT_VAR(data__->ADDER,2.0,retain)
   __INIT_VAR(data__->ADDER2,3.0,retain)
   GGG_init__(&data__->TEST_FB1,retain);
-  __INIT_EXTERNAL(BOOL,GSTART1,data__->GSTART1,retain)
+  R_TRIG_init__(&data__->INST_R_TRIG,retain);
   TOF_init__(&data__->INST_TOF,retain);
+  __INIT_EXTERNAL(BOOL,GSTART1,data__->GSTART1,retain)
 }
 
 // Code part
@@ -132,6 +133,8 @@ void PRG_CONVEYOR_body__(PRG_CONVEYOR *data__) {
   };
   __SET_VAR(data__->,MOTOR,,(__GET_VAR(data__->RUNNING,) && !(__GET_VAR(data__->FAULT,))));
   __SET_VAR(data__->,ALARM,,__GET_VAR(data__->FAULT,));
+  __SET_VAR(data__->INST_R_TRIG.,CLK,,__BOOL_LITERAL(FALSE));
+  R_TRIG_body__(&data__->INST_R_TRIG);
 
   goto __end;
 
