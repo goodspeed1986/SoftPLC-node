@@ -10,6 +10,7 @@ const { SoftPlcEngine } = require('./index');
 const { ModbusFieldBus } = require('./modbus');
 const { PluginHost } = require('./plugin-host');
 const { IoManager } = require('./io-manager');
+const { variableMatchesSubscription } = require('./telemetry-filter');
 
 const PORT = process.env.PORT || 3002;
 const PROJECTS_DIR = path.join(__dirname, 'projects');
@@ -18,6 +19,24 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 
 fs.mkdirSync(PROJECTS_DIR, { recursive: true });
 fs.mkdirSync(BUILDS_DIR, { recursive: true });
+
+
+const toMB = (bytes) => (bytes / 1024 / 1024).toFixed(2);
+
+function printMemoryUsage() {
+  const mem = process.memoryUsage();
+  const time = new Date().toLocaleTimeString();
+
+  console.log(
+    `[${time}] RSS: ${toMB(mem.rss)} MB | ` +
+    `Heap: ${toMB(mem.heapUsed)} / ${toMB(mem.heapTotal)} MB | ` +
+    `External: ${toMB(mem.external)} MB`
+  );
+}
+
+// Первый замер сразу при старте, далее — каждые 10 секунд
+printMemoryUsage();
+const timer = setInterval(printMemoryUsage, 10_000);
 
 function listProjects() {
     return fs.readdirSync(PROJECTS_DIR, { withFileTypes: true })
@@ -753,10 +772,18 @@ wss.on('connection', socket => {
         if (message.type === 'subscribe' || message.type === 'subscribeVariables') {
             const names = Array.isArray(message.variableNames) ? message.variableNames : [];
             const paths = Array.isArray(message.instancePaths) ? message.instancePaths : [];
+            const pouName = String(message.pouName || '').slice(0, 256);
+            // A PROGRAM is scheduled through a configured instance name (e.g.
+            // MainInst : PRG_Main). Include that root path so FB internals such
+            // as MainInst.Timer1.ET can be scoped to the selected POU.
+            const configuredInstances = scanProjectStructure(getProjectSrcDir(activeProject)).taskBindings
+                .filter(binding => String(binding.programName || '').toLowerCase() === pouName.toLowerCase())
+                .map(binding => String(binding.instanceName || '').trim()).filter(Boolean);
             socket.__softplcSubscription = {
-                pouName: String(message.pouName || '').slice(0, 256),
+                pouName,
                 variableNames: names.slice(0, 1000).map(x => String(x).slice(0, 256)),
-                instancePaths: paths.slice(0, 256).map(x => String(x).slice(0, 256))
+                instancePaths: paths.slice(0, 256).map(x => String(x).slice(0, 256)),
+                programInstances: configuredInstances.slice(0, 256).map(x => String(x).slice(0, 256))
             };
         }
     });
@@ -768,44 +795,31 @@ let lastCycleLogTime = 0;
 function collectRuntimeVariables(freshOutputs) {
     const variables = [];
     const pool = (engine.meta && (engine.meta.allVars || engine.meta.outputs)) || [];
+    // A short IEC name is not globally unique: two POUs may both declare `State`.
+    // Keep telemetry entries by compiler-provided full path, not by leaf name.
     const seen = new Set();
     for (const field of pool) {
         const name = String(field.name || field.fullPath || '').trim();
-        const key = name.toUpperCase();
+        const fullPath = String(field.fullPath || field.path || name).trim();
+        const key = fullPath.toUpperCase();
         if (!key || seen.has(key)) continue;
         seen.add(key);
-        const forced = engine.forcedVars.has(key);
-        const val = forced ? engine.forcedVars.get(key) : freshOutputs[name];
+        const forcedKey = name.toUpperCase();
+        const forced = engine.forcedVars.has(forcedKey);
+        const val = forced ? engine.forcedVars.get(forcedKey)
+            : (freshOutputs[fullPath] !== undefined ? freshOutputs[fullPath] : freshOutputs[name]);
         variables.push({
-            name, fullPath: field.fullPath || field.path || name,
-            pouName: field.pouName || field.scope || field.program || '',
+            name, fullPath,
+            // codegen's variable registry exposes ownerType/scopeKind; older
+            // telemetry looked for pouName/scope/program, which are not emitted.
+            pouName: field.pouName || field.ownerType || field.scope || field.program || '',
+            ownerType: field.ownerType || '', scopeKind: field.scopeKind || '',
+            direction: field.direction || '',
             iecType: field.iecType, varClass: field.varClass,
             isRetain: field.isRetain, offset: field.offset, value: val, forced
         });
     }
     return variables;
-}
-
-function variableMatchesSubscription(variable, subscription) {
-    if (!subscription) return false;
-    const name = String(variable.name || '').toLowerCase();
-    const fullPath = String(variable.fullPath || name).toLowerCase();
-    const owner = String(variable.pouName || '').toLowerCase();
-    const pouName = String(subscription.pouName || '').toLowerCase();
-    if (pouName && (owner === pouName || owner.endsWith('.' + pouName))) return true;
-    if (pouName && (name === pouName || name.startsWith(pouName + '.') || fullPath.startsWith(pouName + '.'))) return true;
-
-    const exact = new Set((subscription.variableNames || []).map(x => String(x).toLowerCase()));
-    const instances = (subscription.instancePaths || []).map(x => String(x).toLowerCase()).filter(Boolean);
-    if (exact.has(name) || exact.has(fullPath)) return true;
-    for (const item of exact) {
-        if (name.endsWith('.' + item) || fullPath.endsWith('.' + item)) return true;
-    }
-    for (const prefix of instances) {
-        if (name === prefix || name.startsWith(prefix + '.') || name.startsWith(prefix + '_') || fullPath === prefix || fullPath.startsWith(prefix + '.') || fullPath.startsWith(prefix + '_')) return true;
-        if (name.includes('.' + prefix + '.') || fullPath.includes('.' + prefix + '.')) return true;
-    }
-    return false;
 }
 
 function makeClientPacket(client, diag, freshOutputs) {

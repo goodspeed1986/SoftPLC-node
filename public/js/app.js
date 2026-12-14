@@ -22,7 +22,7 @@ let activeProject='',projects=[],files=[],currentFile=null,wsTransport=null,acti
 
 function markProjectDirty(){projectDirty=true;appState.projectDirty=true}
 function toggleRuntimeExpansion(event,summary){event.stopPropagation();const details=summary.closest('details');if(!details)return;const key=details.dataset.expandKey;if(!key)return;if(details.open)expandedRuntimeNodes.delete(key);else expandedRuntimeNodes.add(key)}
-let ioMappingData={mappings:[],channels:[],variables:[],status:[]}; let taskConfigData={tasks:[],bindings:[],programs:[]};let selectedTaskName='';
+let ioMappingData={mappings:[],channels:[],variables:[],status:[]};let taskConfigData={tasks:[],bindings:[],programs:[]};let selectedTaskName='';
 const $=id=>document.getElementById(id);const ioEsc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function logMsg(s,color='#91a0b8'){$('console').style.color=color;$('console').textContent=s}
 function renderTaskControls(){return renderTaskControlsModule({structure,$,ioEsc})}

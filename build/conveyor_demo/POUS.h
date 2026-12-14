@@ -22,6 +22,21 @@ typedef struct {
 void GGG_init__(GGG *data__, BOOL retain);
 // Code part
 void GGG_body__(GGG *data__);
+// PROGRAM MAIN
+// Data part
+typedef struct {
+  // PROGRAM Interface - IN, OUT, IN_OUT variables
+  __DECLARE_VAR(BOOL,IN_START)
+  __DECLARE_VAR(BOOL,OUT_RUN)
+
+  // PROGRAM private variables - TEMP, private and located variables
+  __DECLARE_VAR(DINT,CYCLECNT)
+
+} MAIN;
+
+void MAIN_init__(MAIN *data__, BOOL retain);
+// Code part
+void MAIN_body__(MAIN *data__);
 // PROGRAM PRG_CONVEYOR
 // Data part
 typedef struct {

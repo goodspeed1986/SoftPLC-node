@@ -1,0 +1,23 @@
+{
+  "tasks": [
+    {
+      "name": "MainTask",
+      "interval": "T#10ms",
+      "priority": 1,
+      "watchdogEnabled": false,
+      "watchdogTime": "T#100ms",
+      "watchdogSensitivity": 1,
+      "type": "Cycle"
+    }
+  ],
+  "bindings": [
+    {
+      "taskName": "MainTask",
+      "programName": "PRG_Conveyor"
+    },
+    {
+      "taskName": "MainTask",
+      "programName": "Main"
+    }
+  ]
+}
