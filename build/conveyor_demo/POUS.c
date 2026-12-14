@@ -105,6 +105,7 @@ void PRG_CONVEYOR_init__(PRG_CONVEYOR *data__, BOOL retain) {
   __INIT_VAR(data__->ADDER2,3.0,retain)
   GGG_init__(&data__->TEST_FB1,retain);
   __INIT_EXTERNAL(BOOL,GSTART1,data__->GSTART1,retain)
+  TOF_init__(&data__->INST_TOF,retain);
 }
 
 // Code part
@@ -115,6 +116,9 @@ void PRG_CONVEYOR_body__(PRG_CONVEYOR *data__) {
     (BOOL)__BOOL_LITERAL(TRUE),
     NULL,
     (REAL)__GET_VAR(data__->ADDER2,))));
+  __SET_VAR(data__->INST_TOF.,IN,,__BOOL_LITERAL(FALSE));
+  __SET_VAR(data__->INST_TOF.,PT,,__time_to_timespec(1, 0, 1, 0, 0, 0));
+  TOF_body__(&data__->INST_TOF);
   __SET_VAR(data__->,CNT1,,(__GET_VAR(data__->CNT1,) + __GET_VAR(data__->ADDER2,)));
   __SET_VAR(data__->,TEST1,,(__GET_VAR(data__->TEST1,) + 0.2));
   GGG_body__(&data__->TEST_FB1);

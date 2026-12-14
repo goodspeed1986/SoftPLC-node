@@ -1,0 +1,3 @@
+[2026-12-14T16:20:33.055Z] [INFO] [Web-IDE v1.7 IEC Multi-Lang (ST/SFC/FBD/IL/LD)] Открыто: http://localhost:3002
+[2026-12-14T16:20:34.825Z] [WARN] [I/O Mapping] channel=1 variable=IN_ModbusHolding0: IEC variable 'IN_ModbusHolding0' not found
+[2026-12-14T16:21:34.871Z] [WARN] [I/O Mapping] channel=1 variable=IN_ModbusHolding0: IEC variable 'IN_ModbusHolding0' not found

@@ -14,14 +14,18 @@ const { IoManager } = require('./io-manager');
 const { variableMatchesSubscription } = require('./telemetry-filter');
 const { makeTaskInstanceName, resolveTaskDefinitions, buildTaskResourceConfig } = require('./task-config-utils');
 
-const PORT = process.env.PORT || 3002;
-const PROJECTS_DIR = path.join(__dirname, 'projects');
-const BUILDS_DIR = path.join(__dirname, 'build');
+let PORT = Number(process.env.PORT || 3002);
+let PROJECTS_DIR = path.join(__dirname, 'projects');
+let BUILDS_DIR = path.join(__dirname, 'build');
+let LIBRARIES_DIR = path.join(__dirname, 'libraries');
+let telemetryTimer = null;
+let backupTimer = null;
+let watchdogTimer = null;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const SYSTEM_SETTINGS_PATH = path.join(__dirname, 'system-settings.json');
 function defaultSystemSettings() {
     const tc = require('./index').resolveToolchain(__dirname);
-    return { tccPath: tc.tcc, iec2cPath: tc.iec2c, matiecLibPath: tc.matiecLib, theme: 'dark', libraryRoot: path.join(__dirname, 'libraries') };
+    return { tccPath: tc.tcc, iec2cPath: tc.iec2c, matiecLibPath: tc.matiecLib, theme: 'dark', projectsRoot: path.join(__dirname, 'projects'), libraryRoot: path.join(__dirname, 'libraries'), logLevel: 'info', logFilePath: path.join(__dirname, 'logs', 'softplc.log'), httpPort: Number(process.env.PORT || 3002), telemetryIntervalMs: 250, wsWatchdogMs: 15000, backupEnabled: true, backupIntervalMinutes: 60, backupRetention: 24, backupRoot: path.join(__dirname, 'backups') };
 }
 function readSystemSettings() {
     const defaults = defaultSystemSettings();
@@ -31,7 +35,7 @@ function readSystemSettings() {
 function writeSystemSettings(input) {
     const old = readSystemSettings();
     const next = { ...old };
-    for (const key of ['tccPath', 'iec2cPath', 'matiecLibPath']) {
+    for (const key of ['tccPath', 'iec2cPath', 'matiecLibPath', 'projectsRoot', 'libraryRoot', 'logFilePath', 'backupRoot']) {
         if (input[key] !== undefined) {
             const value = String(input[key] || '').trim();
             if (!value) throw new Error(`Не задан путь ${key}`);
@@ -39,6 +43,27 @@ function writeSystemSettings(input) {
         }
     }
     if (input.theme !== undefined) next.theme = input.theme === 'light' ? 'light' : 'dark';
+    if (input.logLevel !== undefined) {
+        const level = String(input.logLevel).toLowerCase();
+        if (!['error', 'warn', 'info', 'debug'].includes(level)) throw new Error('Некорректный уровень логирования');
+        next.logLevel = level;
+    }
+    const bounded = (key, min, max, fallback) => {
+        if (input[key] === undefined) return;
+        const n = Number(input[key]);
+        if (!Number.isInteger(n) || n < min || n > max) throw new Error(`Некорректное значение ${key}: ${min}..${max}`);
+        next[key] = n;
+    };
+    bounded('httpPort', 1024, 65535, old.httpPort);
+    bounded('telemetryIntervalMs', 100, 5000, old.telemetryIntervalMs);
+    bounded('wsWatchdogMs', 3000, 120000, old.wsWatchdogMs);
+    bounded('backupIntervalMinutes', 5, 10080, old.backupIntervalMinutes);
+    bounded('backupRetention', 1, 500, old.backupRetention);
+    if (input.backupEnabled !== undefined) next.backupEnabled = Boolean(input.backupEnabled);
+    fs.mkdirSync(path.dirname(next.logFilePath), { recursive: true });
+    fs.mkdirSync(next.projectsRoot, { recursive: true });
+    fs.mkdirSync(next.libraryRoot, { recursive: true });
+    fs.mkdirSync(next.backupRoot, { recursive: true });
     fs.writeFileSync(SYSTEM_SETTINGS_PATH, JSON.stringify(next, null, 2) + '\n', 'utf8');
     return next;
 }
@@ -382,13 +407,15 @@ function bindProgramToTask(srcDir, taskName, programName) {
     fs.writeFileSync(configPath, cfgText, 'utf8');
 }
 
+const startupSettings = readSystemSettings();
+PROJECTS_DIR = startupSettings.projectsRoot; LIBRARIES_DIR = startupSettings.libraryRoot; PORT = Number(startupSettings.httpPort || PORT);
+fs.mkdirSync(PROJECTS_DIR,{recursive:true}); fs.mkdirSync(LIBRARIES_DIR,{recursive:true});
 let activeProject = ensureDefaultProject();
 
 const engine = new SoftPlcEngine({
     workDir: getProjectBuildDir(activeProject),
     retainFile: path.join(PROJECTS_DIR, activeProject, 'plc_retain.ret')
 });
-const startupSettings = readSystemSettings();
 engine.iec2cBin = startupSettings.iec2cPath;
 engine.tccBin = startupSettings.tccPath;
 engine.matiecLib = startupSettings.matiecLibPath;
@@ -721,17 +748,29 @@ const server = http.createServer(async (req, res) => {
         if (req.method === 'GET' && url.pathname === '/api/system-settings') {
             return sendJson(res, 200, { ok: true, settings: readSystemSettings() });
         }
+        if (req.method === 'GET' && url.pathname === '/api/system-settings/diagnostics') {
+            const st = readSystemSettings();
+            const check = (p, executable=false) => { try { const stat=fs.statSync(p); return { path:p, exists:true, isDirectory:stat.isDirectory(), executable:!executable || (process.platform==='win32' ? /\.(exe|bat|cmd)$/i.test(p) : fs.accessSync(p, fs.constants.X_OK) === undefined) }; } catch(e) { return { path:p, exists:false, executable:false, error:e.code||e.message }; } };
+            return sendJson(res, 200, { ok:true, diagnostics:{ tcc:check(st.tccPath,true), iec2c:check(st.iec2cPath,true), matiecLib:check(st.matiecLibPath), projectsRoot:check(st.projectsRoot), libraryRoot:check(st.libraryRoot), backupRoot:check(st.backupRoot) } });
+        }
         if (req.method === 'POST' && url.pathname === '/api/system-settings') {
             try {
                 const settings = writeSystemSettings(await readJson(req));
                 engine.iec2cBin = settings.iec2cPath;
                 engine.tccBin = settings.tccPath;
                 engine.matiecLib = settings.matiecLibPath;
-                return sendJson(res, 200, { ok: true, settings, restartRequired: false });
+                const portChanged = Number(settings.httpPort) !== Number(PORT);
+                const projectsRootChanged = path.resolve(settings.projectsRoot) !== path.resolve(PROJECTS_DIR);
+                LIBRARIES_DIR = settings.libraryRoot;
+                if (!projectsRootChanged) PROJECTS_DIR = settings.projectsRoot;
+                if (!portChanged) PORT = Number(settings.httpPort);
+                applySystemIntervals(settings); configureFileLogging(settings);
+                const restartRequired = portChanged || projectsRootChanged;
+                return sendJson(res, 200, { ok: true, settings, restartRequired, restartReason: restartRequired ? 'Изменение порта или каталога проектов вступит в силу после перезапуска сервера.' : '' });
             } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
         }
         if (req.method === 'GET' && url.pathname === '/api/library/user') {
-            const dir = path.join(__dirname, 'libraries', 'user'); fs.mkdirSync(dir, { recursive: true });
+            const dir = path.join(LIBRARIES_DIR, 'user'); fs.mkdirSync(dir, { recursive: true });
             const items = fs.readdirSync(dir).filter(x => x.endsWith('.json')).map(file => { try { return JSON.parse(fs.readFileSync(path.join(dir,file),'utf8')); } catch (_) { return null; } }).filter(Boolean);
             return sendJson(res, 200, { ok: true, items });
         }
@@ -740,7 +779,7 @@ const server = http.createServer(async (req, res) => {
                 const body = await readJson(req), name = sanitizePouName(body.name, 'FB');
                 const source = String(body.source || '');
                 if (!/^\s*FUNCTION_BLOCK\s+/im.test(source)) throw new Error('Файл должен содержать FUNCTION_BLOCK');
-                const dir = path.join(__dirname, 'libraries', 'user'); fs.mkdirSync(dir, { recursive: true });
+                const dir = path.join(LIBRARIES_DIR, 'user'); fs.mkdirSync(dir, { recursive: true });
                 const item = { name, source, updatedAt: new Date().toISOString() };
                 fs.writeFileSync(path.join(dir, name + '.json'), JSON.stringify(item, null, 2) + '\n', 'utf8');
                 return sendJson(res, 200, { ok: true, item });
@@ -807,6 +846,8 @@ const server = http.createServer(async (req, res) => {
 const wss = new WebSocketServer({ server });
 wss.on('connection', socket => {
     socket.__softplcSubscription = null;
+    socket.__softplcAlive = true;
+    socket.on('pong', () => { socket.__softplcAlive = true; });
     socket.on('message', raw => {
         let message;
         try { message = JSON.parse(String(raw)); } catch (_) { return; }
@@ -953,6 +994,53 @@ function broadcastState() {
     for (const client of wss.clients) if (client.readyState === 1) client.send(buildWsPacket(client));
 }
 
+function applySystemIntervals(settings = readSystemSettings()) {
+    if (telemetryTimer) clearInterval(telemetryTimer);
+    telemetryTimer = setInterval(() => broadcastState(), Math.max(100, Number(settings.telemetryIntervalMs) || 250));
+    if (watchdogTimer) clearInterval(watchdogTimer);
+    watchdogTimer = setInterval(() => {
+        for (const client of wss.clients) {
+            if (client.__softplcAlive === false) { client.terminate(); continue; }
+            client.__softplcAlive = false;
+            try { client.ping(); } catch (_) { client.terminate(); }
+        }
+    }, Math.max(3000, Number(settings.wsWatchdogMs) || 15000));
+    if (backupTimer) clearInterval(backupTimer);
+    if (settings.backupEnabled) backupTimer = setInterval(() => {
+        try {
+            const zip = new AdmZip();
+            const projectDir = path.join(PROJECTS_DIR, activeProject);
+            if (!fs.existsSync(projectDir)) return;
+            zip.addLocalFolder(projectDir, activeProject);
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+            const target = path.join(settings.backupRoot || path.join(__dirname,'backups'), `${activeProject}-${stamp}.zip`);
+            fs.mkdirSync(path.dirname(target), {recursive:true}); zip.writeZip(target);
+            const files = fs.readdirSync(settings.backupRoot).filter(x => x.startsWith(activeProject+'-') && x.endsWith('.zip')).sort().reverse();
+            for (const old of files.slice(Number(settings.backupRetention)||24)) fs.unlinkSync(path.join(settings.backupRoot, old));
+        } catch (e) { console.warn('[Backup] Не удалось создать резервную копию:', e.message); }
+    }, Math.max(5, Number(settings.backupIntervalMinutes)||60) * 60000);
+}
+
+let activeFileLogSettings = null;
+let fileLoggerInstalled = false;
+function configureFileLogging(settings = readSystemSettings()) {
+    activeFileLogSettings = settings;
+    if (fileLoggerInstalled) return;
+    fileLoggerInstalled = true;
+    const levels = { error:0, warn:1, info:2, debug:3 };
+    for (const method of ['error','warn','log','info','debug']) {
+        const original = console[method].bind(console);
+        console[method] = (...args) => {
+            const level = method === 'log' ? 'info' : method;
+            const cfg = activeFileLogSettings || settings;
+            if ((levels[level] ?? 2) <= (levels[cfg.logLevel] ?? 2)) {
+                try { fs.mkdirSync(path.dirname(cfg.logFilePath), {recursive:true}); fs.appendFileSync(cfg.logFilePath, `[${new Date().toISOString()}] [${level.toUpperCase()}] ${args.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ')}\n`); } catch (_) {}
+            }
+            original(...args);
+        };
+    }
+}
+
 (async () => {
     try {
         const buildDir = getProjectBuildDir(activeProject);
@@ -966,8 +1054,8 @@ function broadcastState() {
     try { await pluginHost.start(); }
     catch (err) { pluginStatus = { state: 'start_error', message: err.message }; console.error('[PluginHost] Start failed:', err); }
     watchPlcCycles();
-    setInterval(() => broadcastState(), 250);
-    server.listen(PORT, () => console.log(`[Web-IDE v1.7 IEC Multi-Lang (ST/SFC/FBD/IL/LD)] Открыто: http://localhost:${PORT}`));
+    const settings = readSystemSettings(); configureFileLogging(settings); applySystemIntervals(settings);
+    server.listen(Number(settings.httpPort || PORT), () => console.log(`[Web-IDE v1.7 IEC Multi-Lang (ST/SFC/FBD/IL/LD)] Открыто: http://localhost:${PORT}`));
 })();
 
 async function shutdown(signal) {

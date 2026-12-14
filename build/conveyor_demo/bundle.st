@@ -71,7 +71,12 @@ VAR_EXTERNAL
   
 END_VAR
 
+VAR
+    Inst_TOF : TOF;
+END_VAR
+
 CNT:=CNT+REAL_TO_INT(ADDER2);
+Inst_TOF(IN := FALSE, PT := T#1s);
 CNT1:=CNT1+ADDER2;
 TEST1:= TEST1 + 0.2;
 test_fb1();
