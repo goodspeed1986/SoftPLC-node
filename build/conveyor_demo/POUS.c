@@ -1,3 +1,33 @@
+// FUNCTION
+REAL TETS_DSD(
+  BOOL EN, 
+  BOOL *__ENO, 
+  REAL INVAL)
+{
+  BOOL ENO = __BOOL_LITERAL(TRUE);
+  REAL TEMPVAL = 0;
+  REAL TETS_DSD = 0;
+
+  // Control execution
+  if (!EN) {
+    if (__ENO != NULL) {
+      *__ENO = __BOOL_LITERAL(FALSE);
+    }
+    return TETS_DSD;
+  }
+  TEMPVAL = INVAL;
+  TETS_DSD = TEMPVAL;
+
+  goto __end;
+
+__end:
+  if (__ENO != NULL) {
+    *__ENO = ENO;
+  }
+  return TETS_DSD;
+}
+
+
 void GGG_init__(GGG *data__, BOOL retain) {
   __INIT_VAR(data__->EN,__BOOL_LITERAL(TRUE),retain)
   __INIT_VAR(data__->ENO,__BOOL_LITERAL(TRUE),retain)

@@ -57,11 +57,12 @@ function syncVariableSubscription(){
 }
 
 function renderDeclarationLineNumbers(){const editor=$('declaration-editor'),gutter=$('decl-line-numbers');if(!editor||!gutter)return;const count=Math.max(1,editor.value.split('\n').length);gutter.textContent=Array.from({length:count},(_,i)=>i+1).join('\n');gutter.scrollTop=editor.scrollTop;}
+function renderCodeLineNumbers(){const editor=$('editor'),gutter=$('editor-line-numbers');if(!editor||!gutter)return;const count=Math.max(1,editor.value.split('\n').length);gutter.textContent=Array.from({length:count},(_,i)=>i+1).join('\n');gutter.scrollTop=editor.scrollTop;}
 function getTimerRuntimeFields(declaration,scope){const name=String(declaration.name||'').toLowerCase(),scopePrefix=String(scope||'').toLowerCase()+'.';return liveVariables.filter(x=>{const full=getRuntimeName(x).toLowerCase(),leaf=full.split('.').pop();return leaf.startsWith(name+'_')&&(full===leaf||full.startsWith(scopePrefix)||full.endsWith('.'+leaf))})}
 function renderDeclarations(){let decl=parseDeclarations(),body=$('declaration-body'),scope=activeScope(),rows=[],seen=new Set(),byPath=new Map();for(let v of liveVariables){let n=getRuntimeName(v);byPath.set(n.toLowerCase(),v);byPath.set(n.split('.').pop().toLowerCase(),v)}for(let d of decl){let candidates=[d.name,scope+'.'+d.name];let v=candidates.map(n=>byPath.get(n.toLowerCase())).find(Boolean)||liveVariables.find(x=>getRuntimeName(x).toLowerCase().endsWith('.'+d.name.toLowerCase()));let path=v?getRuntimeName(v):d.name;seen.add(path.toLowerCase());let timerFields=/^(TON|TOF|TP)$/i.test(String(d.type||''))?getTimerRuntimeFields(d,scope):[];for(const child of timerFields)seen.add(getRuntimeName(child).toLowerCase());rows.push(makeDeclarationRow(d,v,timerFields))}for(let v of liveVariables){let path=getRuntimeName(v),lower=path.toLowerCase();if(seen.has(lower))continue;let belongs=!scope||lower.startsWith((scope+'.').toLowerCase())||lower===scope.toLowerCase()||(!path.includes('.')&&decl.length===0);if(!belongs)continue;rows.push(makeDeclarationRow({name:path,type:v.iecType||'?',address:'—',init:'',block:v.varClass||'RUNTIME'},v));seen.add(lower)}$('decl-count').textContent=`${rows.length} variables · ${decl.length} declarations · Runtime`;body.innerHTML=rows.length?rows.join(''):'<tr><td colspan="6" class="hint">В текущем файле нет объявлений VAR и Runtime пока не передал переменные.</td></tr>'}
 function makeDeclarationRow(d,v,timerFields=[]){let type=(v&&v.iecType)||d.type||'?';let value=v?v.value:(d.init||getDefaultValue(type));let isBool=String(type).toUpperCase()==='BOOL';let val=isBool?`<span class="${String(value)==='true'||String(value).toUpperCase()==='TRUE'?'b-true':'b-false'}">${String(value)==='true'||String(value).toUpperCase()==='TRUE'?'TRUE':'FALSE'}</span>`:`<span class="value-cell">${ioEsc(value)}</span>`;let retain=v?.isRetain?'<span class="b-retain"> RETAIN</span>':'';let complex=/\b(TON|TOF|TP|STRUCT|ARRAY)/i.test(type)||(v&&v.value&&typeof v.value==='object');if(complex){let base=v?getRuntimeName(v):activeScope()+'.'+d.name;let baseLower=base.toLowerCase();let children=timerFields.length?timerFields:liveVariables.filter(x=>{let path=getRuntimeName(x).toLowerCase();return path.startsWith(baseLower+'.')});let key=base||d.name;let detail='';if(v&&v.value&&typeof v.value==='object'){detail=Object.entries(v.value).map(([k,val])=>`<tr><td>${ioEsc(k)}</td><td>${ioEsc(val&&typeof val==='object'?JSON.stringify(val):val)}</td></tr>`).join('')}else if(children.length){detail=children.map(x=>{let path=getRuntimeName(x),leaf=path.split('.').pop(),field=leaf.toLowerCase().startsWith((d.name+'_').toLowerCase())?leaf.slice(d.name.length+1):(path.startsWith(base+'.')?path.slice(base.length+1):leaf);return `<tr><td>${ioEsc(field)}</td><td>${ioEsc(x.value)}</td><td>${ioEsc(x.iecType||'')}</td></tr>`}).join('')}let open=expandedRuntimeNodes.has(key)?' open':'';let content=detail?`<table style="min-width:280px"><thead><tr><th>Field</th><th>Current value</th><th>Type</th></tr></thead><tbody>${detail}</tbody></table>`:'<div class="hint" style="padding:8px">Runtime пока не передал внутренние поля этого экземпляра.</div>';val+=` <details data-expand-key="${ioEsc(key)}"${open}><summary class="var-expand" onclick="toggleRuntimeExpansion(event,this)">Раскрыть</summary><div style="padding:6px 0">${content}</div></details>`}let ctl=v&&String(type).toUpperCase()!=='TIME'?`<button class="${v.forced?'warn':''}" onclick='forceVar(${JSON.stringify(v.name)},${JSON.stringify(type)},${JSON.stringify(v.value)},${!!v.forced})'>${v.forced?'UNFORCE':'FORCE'}</button> <button onclick='writeVar(${JSON.stringify(v.name)},${JSON.stringify(type)},${JSON.stringify(v.value)})'>WRITE</button>`:'—';return `<tr><td>${ioEsc(d.name)}${retain}</td><td>${ioEsc(String(d.block||'').replace('VAR_',''))}</td><td>${ioEsc(type)}</td><td>${ioEsc(d.address||'—')}</td><td>${val}</td><td>${ctl}</td></tr>`}
 function syncDeclarationScroll(){let e=$('declaration-editor'),p=$('decl-highlight'),g=$('decl-line-numbers');p.scrollTop=e.scrollTop;p.scrollLeft=e.scrollLeft;if(g)g.scrollTop=e.scrollTop}
-function syncEditorScroll(){let e=$('editor'),p=$('editor-highlight');p.scrollTop=e.scrollTop;p.scrollLeft=e.scrollLeft}
+function syncEditorScroll(){let e=$('editor'),p=$('editor-highlight'),g=$('editor-line-numbers');p.scrollTop=e.scrollTop;p.scrollLeft=e.scrollLeft;if(g)g.scrollTop=e.scrollTop}
 let selectedTreeNode='project',currentWorkspaceKind='editor';
 const TREE_CATEGORIES=[
   {id:'fb',label:'FB',icon:'▣',title:'Function Blocks'},
@@ -399,11 +400,17 @@ function changeTaskCall(index){
   target.instanceName=nextTaskInstanceName(target.taskName,target.programName);
   renderTaskWorkspace();
 }
-function removeTaskCall(index){
+async function removeTaskCall(index){
   const rows=taskConfigData.bindings.filter(b=>String(b.taskName).toLowerCase()===String(selectedTaskName).toLowerCase());
   const target=rows[index];if(!target)return;
-  const globalIndex=taskConfigData.bindings.indexOf(target);if(globalIndex>=0)taskConfigData.bindings.splice(globalIndex,1);
+  const previous=taskConfigData.bindings.map(b=>({...b}));
+  const globalIndex=taskConfigData.bindings.indexOf(target);if(globalIndex<0)return;
+  taskConfigData.bindings.splice(globalIndex,1);
   renderTaskWorkspace();
+  try{
+    const saved=await persistTaskConfiguration(false);
+    if(!saved)throw new Error('Сервер не подтвердил удаление PROGRAM');
+  }catch(e){taskConfigData.bindings=previous;renderTaskWorkspace();alert(`Не удалось удалить PROGRAM из задачи: ${e.message}`)}
 }
 function moveTaskCall(index,delta){
   const rows=taskConfigData.bindings.filter(b=>String(b.taskName).toLowerCase()===String(selectedTaskName).toLowerCase());
@@ -418,31 +425,37 @@ function openTaskCallPou(){
   const b=taskConfigData.bindings.filter(x=>String(x.taskName).toLowerCase()===String(selectedTaskName).toLowerCase()).at(-1);
   if(b){const p=structure.programs.find(x=>x.name===b.programName);if(p)selectPou('prg',p.name)}
 }
-async function saveTaskConfiguration(){
-  const task=taskConfigData.tasks.find(t=>t.name===selectedTaskName);if(!task)return;
-  task.priority=Number($('task-priority').value);task.interval=$('task-interval').value.trim();
-  task.watchdogEnabled=$('task-watchdog-enabled').checked;task.watchdogTime=$('task-watchdog-time').value.trim();
-  task.watchdogSensitivity=Number($('task-watchdog-sensitivity').value)||1;
+async function persistTaskConfiguration(showMessage=true){
+  const task=taskConfigData.tasks.find(t=>String(t.name).toLowerCase()===String(selectedTaskName).toLowerCase());
+  if(task){
+    if($('task-priority'))task.priority=Number($('task-priority').value);
+    if($('task-interval'))task.interval=$('task-interval').value.trim();
+    if($('task-watchdog-enabled'))task.watchdogEnabled=$('task-watchdog-enabled').checked;
+    if($('task-watchdog-time'))task.watchdogTime=$('task-watchdog-time').value.trim();
+    if($('task-watchdog-sensitivity'))task.watchdogSensitivity=Number($('task-watchdog-sensitivity').value)||1;
+  }
   const payload={tasks:taskConfigData.tasks,bindings:taskConfigData.bindings,replaceTasks:true};
   const r=await apiFetch('/api/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-  const d=await r.json();if(!r.ok||!d.ok)return alert(d.error||'Не удалось сохранить Task Configuration');
+  const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||'Не удалось сохранить Task Configuration');
   taskConfigData.tasks=d.tasks||taskConfigData.tasks;taskConfigData.bindings=d.bindings||taskConfigData.bindings;
   structure=d.structure||structure;markProjectDirty();renderTree();renderTaskWorkspace();
-  logMsg('Task Configuration сохранена. Требуется компиляция и загрузка проекта.','#42d392');
+  if(showMessage)logMsg('Task Configuration сохранена. Требуется компиляция и загрузка проекта.','#42d392');
+  return true;
 }
+async function saveTaskConfiguration(){try{await persistTaskConfiguration(true)}catch(e){alert(e.message)}}
 
 async function bindWorkspaceTaskProgram(){let task=$('workspace-task-select')?.value,program=$('workspace-program-select')?.value;if(!task||!program)return alert('Выберите Task и PROGRAM');let r=await apiFetch('/api/task/bind',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({taskName:task,programName:program})}),d=await r.json();if(!d.ok)return alert(d.error||'Не удалось назначить PROGRAM');markProjectDirty();logMsg(`PROGRAM ${program} назначен в ${task}`,'#42d392');await loadFiles();showObjectWorkspace('task',task)}
 function isGvlFile(n){return /\.gvl$/i.test(n)||/^GVL_.+\.st$/i.test(n)}
 function renderEditor(){
   const f=files.find(x=>x.name===currentFile);
-  if(!currentFile||!f){$('current-file-label').textContent='—';if($('tab-current-name'))$('tab-current-name').textContent='No file';$('declaration-editor').value='';$('editor').value='';$('declaration-title').textContent='';$('breadcrumb-kind').textContent='';highlightStructuredText($('editor').value,$('editor-highlight'),'code');highlightStructuredText($('declaration-editor').value,$('decl-highlight'),'declarations');renderDeclarationLineNumbers();renderDeclarations();return}
+  if(!currentFile||!f){$('current-file-label').textContent='—';if($('tab-current-name'))$('tab-current-name').textContent='No file';$('declaration-editor').value='';$('editor').value='';$('declaration-title').textContent='';$('breadcrumb-kind').textContent='';highlightStructuredText($('editor').value,$('editor-highlight'),'code');highlightStructuredText($('declaration-editor').value,$('decl-highlight'),'declarations');renderDeclarationLineNumbers();renderCodeLineNumbers();renderDeclarations();return}
   if(!sourceParts[currentFile])sourceParts[currentFile]=splitIecSource(f.content||'');
   const parts=sourceParts[currentFile],identity=getPouIdentity(f);
   $('current-file-label').textContent=identity.name||currentFile.replace(/\.[^.]+$/,'');if($('tab-current-name'))$('tab-current-name').textContent=identity.name||currentFile.replace(/\.[^.]+$/,'');if($('current-file-caption'))$('current-file-caption').textContent=currentFile;
   $('breadcrumb-kind').textContent=identity.kind;
   $('declaration-title').textContent=identity.keyword?`${identity.keyword} ${identity.name}`:`GVL ${identity.name}`;
   $('declaration-editor').value=parts.declarations||'';$('editor').value=parts.body||'';
-  highlightStructuredText($('editor').value,$('editor-highlight'),'code');highlightStructuredText($('declaration-editor').value,$('decl-highlight'),'declarations');renderDeclarationLineNumbers();renderDeclarations();
+  highlightStructuredText($('editor').value,$('editor-highlight'),'code');highlightStructuredText($('declaration-editor').value,$('decl-highlight'),'declarations');renderDeclarationLineNumbers();renderCodeLineNumbers();renderDeclarations();
   document.querySelector('.declarations').classList.toggle('online',editorMode==='online');
   $('code-wrap').style.display='';
 }
@@ -516,7 +529,7 @@ function handleRuntimeMessage(d){
   if(Array.isArray(ioMappings)){ioMappingData.status=ioMappings;renderIoMappings()}
   if(telemetry){$('t-seq').textContent=telemetry.tickSeq??0;$('t-scan').textContent=(telemetry.lastScanUs??0)+' µs';$('t-cpu').textContent=(telemetry.cpuLoadPct??0)+'%';$('t-proc-cpu').textContent=(telemetry.processCpuPct??0)+'%';$('t-mem').textContent=((telemetry.rssBytes||0)/1048576).toFixed(1)+' MB';$('t-jit').textContent=(telemetry.lastJitterUs??0)+' µs';$('t-ovr').textContent=telemetry.overrunCount??0;$('rt-target').textContent=(telemetry.targetCycleUs??0)+' µs';$('rt-last-scan').textContent=(telemetry.lastScanUs??0)+' µs';$('rt-max-scan').textContent=(telemetry.maxScanUs??0)+' µs';$('rt-jitter').textContent=(telemetry.lastJitterUs??0)+' µs';$('rt-overruns').textContent=telemetry.overrunCount??0}
 }
-bindEditorEvents({$,handleEditorKeydown,markProjectDirty,saveCurrentToMemory,renderDeclarations,syncEditorScroll,syncDeclarationScroll,highlightStructuredText,renderDeclarationLineNumbers});
+bindEditorEvents({$,handleEditorKeydown,markProjectDirty,saveCurrentToMemory,renderDeclarations,syncEditorScroll,syncDeclarationScroll,highlightStructuredText,renderDeclarationLineNumbers,renderCodeLineNumbers});
 
 wsTransport=startWebSocket({onMessage:handleRuntimeMessage});
 bindWorkspaceTabEvents();

@@ -96,3 +96,14 @@ test('removing a task removes its TASK declaration and PROGRAM instances from RE
     assert.match(result.configText, /PROGRAM KeepInst WITH Keep : PRG_Keep;/);
     assert.doesNotMatch(result.configText, /RemoveInst|PRG_Remove/);
 });
+
+test('removing a PROGRAM call from a task removes only that instance from CONFIGURATION', () => {
+    const { buildTaskResourceConfig } = require('../task-config-utils');
+    const source = `CONFIGURATION C\nRESOURCE R ON PLC\n  TASK MainTask(INTERVAL := T#10ms, PRIORITY := 1);\n  PROGRAM PumpInst WITH MainTask : PRG_Pump;\n  PROGRAM ValveInst WITH MainTask : PRG_Valve;\nEND_RESOURCE\nEND_CONFIGURATION`;
+    const result = buildTaskResourceConfig(source,
+        [{ name: 'MainTask', interval: 'T#10ms', priority: 1 }],
+        [{ taskName: 'MainTask', programName: 'PRG_Pump', instanceName: 'PumpInst' }]);
+    assert.match(result.configText, /PROGRAM PumpInst WITH MainTask : PRG_Pump;/);
+    assert.doesNotMatch(result.configText, /ValveInst|PRG_Valve/);
+    assert.equal(result.bindings.length, 1);
+});

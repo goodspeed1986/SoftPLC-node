@@ -149,8 +149,10 @@ body.theme-light .splitter::after { background:#c7d2df; }
 <style id="declaration-line-number-styles">
 .decl-code-wrap{position:relative}
 .decl-code-wrap pre,.decl-code-wrap textarea{padding-left:56px!important}
-.decl-line-numbers{position:absolute;z-index:3;left:0;top:0;bottom:0;width:42px;overflow:hidden;box-sizing:border-box;padding:10px 8px 10px 0;border-right:1px solid var(--line);background:var(--panel);color:var(--muted);text-align:right;white-space:pre;font:12px/1.55 Consolas,"SFMono-Regular",monospace;pointer-events:none;user-select:none}
-body.theme-light .decl-line-numbers{background:#fbfcfe;color:#8995a5;border-right-color:#e4e9f0}
+.decl-line-numbers,.code-line-numbers{position:absolute;z-index:3;left:0;top:0;bottom:0;width:42px;overflow:hidden;box-sizing:border-box;padding:10px 8px 10px 0;border-right:1px solid var(--line);background:var(--panel);color:var(--muted);text-align:right;white-space:pre;font:12px/1.55 Consolas,"SFMono-Regular",monospace;pointer-events:none;user-select:none}
+body.theme-light .decl-line-numbers,body.theme-light .code-line-numbers{background:#fbfcfe;color:#8995a5;border-right-color:#e4e9f0}
+.code-wrap pre,.code-wrap textarea{padding-left:56px!important}
+.code-line-numbers{z-index:3;left:0;top:0;bottom:0;width:42px;overflow:hidden;box-sizing:border-box;padding:10px 8px 10px 0;border-right:1px solid var(--line);background:var(--panel);color:var(--muted);text-align:right;white-space:pre;font:12px/1.55 Consolas,"SFMono-Regular",monospace;pointer-events:none;user-select:none}
 </style>
 </head>
 <body>
@@ -177,7 +179,7 @@ body.theme-light .decl-line-numbers{background:#fbfcfe;color:#8995a5;border-righ
       <div class="editor-stack">
         <div class="declarations"><div class="section-head"><strong id="declaration-title">PROGRAM</strong><div style="display:flex;align-items:center;gap:8px"><span id="decl-count">0 variables</span><div class="mode-switch"><button id="mode-offline" class="active" onclick="setEditorMode('offline')">OFFLINE</button><button id="mode-online" onclick="setEditorMode('online')">ONLINE</button></div></div></div><div class="decl-code-wrap" id="decl-code-wrap"><div id="decl-line-numbers" class="decl-line-numbers" aria-hidden="true">1</div><pre id="decl-highlight" aria-hidden="true"></pre><textarea id="declaration-editor" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="VAR_INPUT\n    StartBtn : BOOL;\nEND_VAR"></textarea></div><div id="decl-online-view" class="decl-online-view"><div class="decl-scroll"><table><thead><tr><th>Variable</th><th>Class</th><th>Type</th><th>Address</th><th>Current value</th><th>Force / Write</th></tr></thead><tbody id="declaration-body"><tr><td colspan="6" class="hint">Ожидание данных Runtime.</td></tr></tbody></table></div></div></div>
         <div id="decl-splitter" class="splitter splitter-y" role="separator" aria-orientation="horizontal" aria-label="Изменить высоту объявления переменных"></div>
-        <div class="code-pane"><div class="code-wrap" id="code-wrap"><pre id="editor-highlight" aria-hidden="true"></pre><textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="(* Код программы *)"></textarea></div></div>
+        <div class="code-pane"><div class="code-wrap" id="code-wrap"><div id="editor-line-numbers" class="code-line-numbers" aria-hidden="true">1</div><pre id="editor-highlight" aria-hidden="true"></pre><textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="(* Код программы *)"></textarea></div></div>
       </div>
       <div id="object-workspace" class="object-workspace" hidden></div>
       <div id="console-splitter" class="splitter splitter-y console-splitter" role="separator" aria-orientation="horizontal" aria-label="Изменить высоту консоли"></div>

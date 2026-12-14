@@ -4,6 +4,11 @@
 #include "accessor.h"
 #include "iec_std_lib.h"
 
+// FUNCTION
+REAL TETS_DSD(
+  BOOL EN, 
+  BOOL *__ENO, 
+  REAL INVAL);
 // FUNCTION_BLOCK GGG
 // Data part
 typedef struct {
