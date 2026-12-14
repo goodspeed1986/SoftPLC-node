@@ -19,8 +19,6 @@ extern unsigned long long common_ticktime__;
 BOOL MAINTASK;
 PRG_CONVEYOR STD_RESSOURCE__MAININST;
 #define MAININST STD_RESSOURCE__MAININST
-MAIN STD_RESSOURCE__INST_MAINTASK_MAIN;
-#define INST_MAINTASK_MAIN STD_RESSOURCE__INST_MAINTASK_MAIN
 
 void STD_RESSOURCE_init__(void) {
   BOOL retain;
@@ -28,16 +26,12 @@ void STD_RESSOURCE_init__(void) {
   
   MAINTASK = __BOOL_LITERAL(FALSE);
   PRG_CONVEYOR_init__(&MAININST,1);
-  MAIN_init__(&INST_MAINTASK_MAIN,1);
 }
 
 void STD_RESSOURCE_run__(unsigned long tick) {
   MAINTASK = !(tick % 1);
   if (MAINTASK) {
     PRG_CONVEYOR_body__(&MAININST);
-  }
-  if (MAINTASK) {
-    MAIN_body__(&INST_MAINTASK_MAIN);
   }
 }
 

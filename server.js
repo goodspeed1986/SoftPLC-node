@@ -18,6 +18,30 @@ const PORT = process.env.PORT || 3002;
 const PROJECTS_DIR = path.join(__dirname, 'projects');
 const BUILDS_DIR = path.join(__dirname, 'build');
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const SYSTEM_SETTINGS_PATH = path.join(__dirname, 'system-settings.json');
+function defaultSystemSettings() {
+    const tc = require('./index').resolveToolchain(__dirname);
+    return { tccPath: tc.tcc, iec2cPath: tc.iec2c, matiecLibPath: tc.matiecLib, theme: 'dark', libraryRoot: path.join(__dirname, 'libraries') };
+}
+function readSystemSettings() {
+    const defaults = defaultSystemSettings();
+    try { return { ...defaults, ...JSON.parse(fs.readFileSync(SYSTEM_SETTINGS_PATH, 'utf8')) }; }
+    catch (_) { return defaults; }
+}
+function writeSystemSettings(input) {
+    const old = readSystemSettings();
+    const next = { ...old };
+    for (const key of ['tccPath', 'iec2cPath', 'matiecLibPath']) {
+        if (input[key] !== undefined) {
+            const value = String(input[key] || '').trim();
+            if (!value) throw new Error(`Не задан путь ${key}`);
+            next[key] = path.resolve(value);
+        }
+    }
+    if (input.theme !== undefined) next.theme = input.theme === 'light' ? 'light' : 'dark';
+    fs.writeFileSync(SYSTEM_SETTINGS_PATH, JSON.stringify(next, null, 2) + '\n', 'utf8');
+    return next;
+}
 
 fs.mkdirSync(PROJECTS_DIR, { recursive: true });
 fs.mkdirSync(BUILDS_DIR, { recursive: true });
@@ -364,6 +388,10 @@ const engine = new SoftPlcEngine({
     workDir: getProjectBuildDir(activeProject),
     retainFile: path.join(PROJECTS_DIR, activeProject, 'plc_retain.ret')
 });
+const startupSettings = readSystemSettings();
+engine.iec2cBin = startupSettings.iec2cPath;
+engine.tccBin = startupSettings.tccPath;
+engine.matiecLib = startupSettings.matiecLibPath;
 engine.forcedVars = new Map();
 
 function applyForcedVarsToBridge() {
@@ -688,6 +716,41 @@ const server = http.createServer(async (req, res) => {
             const patch = await readJson(req);
             Object.assign(modbus.plant, patch);
             return sendJson(res, 200, { ok: true, plant: modbus.plant });
+        }
+
+        if (req.method === 'GET' && url.pathname === '/api/system-settings') {
+            return sendJson(res, 200, { ok: true, settings: readSystemSettings() });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/system-settings') {
+            try {
+                const settings = writeSystemSettings(await readJson(req));
+                engine.iec2cBin = settings.iec2cPath;
+                engine.tccBin = settings.tccPath;
+                engine.matiecLib = settings.matiecLibPath;
+                return sendJson(res, 200, { ok: true, settings, restartRequired: false });
+            } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
+        }
+        if (req.method === 'GET' && url.pathname === '/api/library/user') {
+            const dir = path.join(__dirname, 'libraries', 'user'); fs.mkdirSync(dir, { recursive: true });
+            const items = fs.readdirSync(dir).filter(x => x.endsWith('.json')).map(file => { try { return JSON.parse(fs.readFileSync(path.join(dir,file),'utf8')); } catch (_) { return null; } }).filter(Boolean);
+            return sendJson(res, 200, { ok: true, items });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/library/user') {
+            try {
+                const body = await readJson(req), name = sanitizePouName(body.name, 'FB');
+                const source = String(body.source || '');
+                if (!/^\s*FUNCTION_BLOCK\s+/im.test(source)) throw new Error('Файл должен содержать FUNCTION_BLOCK');
+                const dir = path.join(__dirname, 'libraries', 'user'); fs.mkdirSync(dir, { recursive: true });
+                const item = { name, source, updatedAt: new Date().toISOString() };
+                fs.writeFileSync(path.join(dir, name + '.json'), JSON.stringify(item, null, 2) + '\n', 'utf8');
+                return sendJson(res, 200, { ok: true, item });
+            } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
+        }
+        if (req.method === 'DELETE' && url.pathname === '/api/library/user') {
+            const name = sanitizePouName(url.searchParams.get('name'), 'FB');
+            const file = path.join(__dirname, 'libraries', 'user', name + '.json');
+            if (fs.existsSync(file)) fs.unlinkSync(file);
+            return sendJson(res, 200, { ok: true });
         }
 
         if (req.method === 'POST' && url.pathname === '/api/system') {

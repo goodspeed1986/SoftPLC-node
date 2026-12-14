@@ -43,14 +43,4 @@ beginDrag(document.getElementById('console-splitter'), event => {
   root.style.setProperty('--console-height', `${height}px`);
 });
 
-const themeButton = document.getElementById('theme-toggle');
-function applyTheme() {
-  const light = body.classList.contains('theme-light');
-  if (themeButton) themeButton.textContent = light ? '☾ Тёмная' : '☼ Светлая';
-  if (themeButton) themeButton.title = light ? 'Переключить на тёмную тему' : 'Переключить на светлую тему';
-}
-themeButton?.addEventListener('click', () => {
-  body.classList.toggle('theme-light');
-  applyTheme();
-});
-applyTheme();
+// Theme is managed by System Settings and persisted by the backend.
