@@ -24,3 +24,9 @@
 - `npm run test:plugins`: 2 passing tests.
 - `node --check` on all JavaScript files: passed.
 - Browser, native toolchain, and physical I/O integration were not run in this environment.
+
+### Дополнительное исправление сохранения нескольких TASK
+- `saveTaskConfiguration()` теперь объединяет задачи из IEC CONFIGURATION, `tasks.json` и payload интерфейса по имени (без учёта регистра).
+- Частичный payload больше не удаляет ранее сохранённые TASK. Параметры переданной задачи имеют приоритет, остальные задачи сохраняют свои параметры.
+- Добавлены регрессионные тесты на сохранение неполным payload и обновление одной задачи без потери остальных.
+- Проверка: `npm test` — 13/13; `npm run test:plugins` — 2/2; `node --check server.js` — успешно.

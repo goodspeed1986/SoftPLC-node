@@ -11,7 +11,7 @@ const { ModbusFieldBus } = require('./modbus');
 const { PluginHost } = require('./plugin-host');
 const { IoManager } = require('./io-manager');
 const { variableMatchesSubscription } = require('./telemetry-filter');
-const { makeTaskInstanceName, buildTaskResourceConfig } = require('./task-config-utils');
+const { makeTaskInstanceName, mergeTaskDefinitions, buildTaskResourceConfig } = require('./task-config-utils');
 
 const PORT = process.env.PORT || 3002;
 const PROJECTS_DIR = path.join(__dirname, 'projects');
@@ -169,20 +169,28 @@ function parseTaskPriority(params) {
     return m ? Number(m[1]) : 1;
 }
 function saveTaskConfiguration(projectName, srcDir, payload) {
-    const tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
     const bindings = Array.isArray(payload.bindings) ? payload.bindings : [];
+    const structure = scanProjectStructure(srcDir);
+    const savedSettings = readTaskSettings(projectName);
+    // The UI currently edits/adds tasks but does not expose task deletion. Merge the
+    // submitted list with both persisted sources so a partial client payload cannot
+    // silently erase other TASK declarations from CONFIGURATION.
+    const tasks = mergeTaskDefinitions(
+        structure.tasks,
+        savedSettings.tasks,
+        Array.isArray(payload.tasks) ? payload.tasks : []
+    );
     if (!tasks.length) throw new Error('В проекте должна остаться хотя бы одна TASK');
-    const safeTasks = tasks.map((t, i) => {
+    const safeTasks = tasks.map(t => {
         const name = sanitizePouName(t.name, 'Task');
-        const interval = String(t.interval || 'T#20ms').trim();
+        const interval = String(t.interval || parseTaskInterval(t.params)).trim();
         if (!/^T#(?:\d+(?:\.\d+)?)(?:ms|s|m|h)$/i.test(interval)) throw new Error(`Некорректный INTERVAL для ${name}: ${interval}`);
-        const priority = Number(t.priority);
+        const priority = Number(t.priority ?? parseTaskPriority(t.params));
         if (!Number.isInteger(priority) || priority < 0 || priority > 31) throw new Error(`Priority задачи ${name} должен быть от 0 до 31`);
         return { ...t, name, interval, priority };
     });
     const taskNames = new Set(safeTasks.map(t => t.name.toLowerCase()));
     if (taskNames.size !== safeTasks.length) throw new Error('Имена TASK должны быть уникальными');
-    const structure = scanProjectStructure(srcDir);
     const programNames = new Set((structure.programs || []).map(p => p.name.toLowerCase()));
     const safeBindings = bindings.map(b => {
         const taskName = String(b.taskName || '').trim();

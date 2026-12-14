@@ -39,3 +39,25 @@ test('assigns distinct instance names to repeated calls of one PROGRAM', () => {
         [{taskName:'Fast',programName:'PRG_A'},{taskName:'Fast',programName:'PRG_A'}]);
     assert.deepEqual(result.bindings.map(x => x.instanceName), ['Inst_Fast_PRG_A','Inst_Fast_PRG_A_2']);
 });
+
+test('preserves existing tasks when the client submits only the selected task', () => {
+    const { mergeTaskDefinitions } = require('../task-config-utils');
+    const merged = mergeTaskDefinitions(
+        [{ name: 'MainTask', params: 'INTERVAL := T#10ms, PRIORITY := 1' }],
+        [{ name: 'SlowTask', interval: 'T#100ms', priority: 2 }],
+        [{ name: 'FastTask', interval: 'T#5ms', priority: 0 }]
+    );
+    assert.deepEqual(merged.map(x => x.name), ['MainTask', 'SlowTask', 'FastTask']);
+});
+
+test('submitted task settings update existing task without removing other tasks', () => {
+    const { mergeTaskDefinitions } = require('../task-config-utils');
+    const merged = mergeTaskDefinitions(
+        [{ name: 'MainTask', interval: 'T#10ms', priority: 1 }, { name: 'SlowTask', interval: 'T#100ms', priority: 2 }],
+        [{ name: 'MainTask', interval: 'T#20ms', priority: 3 }]
+    );
+    assert.equal(merged.length, 2);
+    assert.equal(merged[0].interval, 'T#20ms');
+    assert.equal(merged[0].priority, 3);
+    assert.equal(merged[1].interval, 'T#100ms');
+});

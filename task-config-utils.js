@@ -14,6 +14,20 @@ function makeTaskInstanceName(taskName, programName, usedNames = new Set()) {
     return `${base}_${index}`;
 }
 
+/** Merge task definitions by IEC identifier, keeping existing tasks if a client sends a partial list. */
+function mergeTaskDefinitions(...groups) {
+    const merged = new Map();
+    for (const group of groups) {
+        for (const task of Array.isArray(group) ? group : []) {
+            const name = String(task?.name || '').trim();
+            if (!name) continue;
+            const key = name.toLowerCase();
+            merged.set(key, { ...(merged.get(key) || {}), ...task, name });
+        }
+    }
+    return Array.from(merged.values());
+}
+
 /** Rebuild only TASK and PROGRAM instance declarations inside RESOURCE. */
 function buildTaskResourceConfig(configText, tasks, bindings) {
     const resourceMatch = String(configText || '').match(/RESOURCE\s+([A-Za-z_]\w*)\s+ON\s+([A-Za-z_]\w*)\s*([\s\S]*?)END_RESOURCE/i);
@@ -41,4 +55,4 @@ function buildTaskResourceConfig(configText, tasks, bindings) {
     return { configText: String(configText).replace(resourceMatch[0], replacement), bindings: bindingsWithInstances };
 }
 
-module.exports = { makeTaskInstanceName, buildTaskResourceConfig };
+module.exports = { makeTaskInstanceName, mergeTaskDefinitions, buildTaskResourceConfig };
