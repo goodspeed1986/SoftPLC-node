@@ -13,6 +13,11 @@
   "bindings": [
     {
       "taskName": "MainTask",
+      "programName": "PRG_Conveyor",
+      "instanceName": "MainInst"
+    },
+    {
+      "taskName": "MainTask",
       "programName": "Main",
       "instanceName": "Inst_MainTask_Main"
     }

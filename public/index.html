@@ -153,16 +153,37 @@ body.theme-light .splitter::after { background:#c7d2df; }
 body.theme-light .decl-line-numbers,body.theme-light .code-line-numbers{background:#fbfcfe;color:#8995a5;border-right-color:#e4e9f0}
 .code-wrap pre,.code-wrap textarea{padding-left:56px!important}
 .code-line-numbers{z-index:3;left:0;top:0;bottom:0;width:42px;overflow:hidden;box-sizing:border-box;padding:10px 8px 10px 0;border-right:1px solid var(--line);background:var(--panel);color:var(--muted);text-align:right;white-space:pre;font:12px/1.55 Consolas,"SFMono-Regular",monospace;pointer-events:none;user-select:none}
+
+/* Compact engineering header: stable groups, no overlapping telemetry. */
+.app-header{height:64px;min-height:64px;display:grid;grid-template-columns:minmax(330px,auto) minmax(420px,1fr) auto;gap:18px;padding:0 18px;background:linear-gradient(180deg,#111e32 0%,#0d1728 100%);border-bottom:1px solid #263a55;box-shadow:0 4px 18px #0002}
+.header-identity{display:flex;align-items:center;gap:18px;min-width:0}.app-header .brand{gap:7px;font-size:16px;letter-spacing:-.02em}.app-header .brand-mark{font-size:21px}.brand-standard{font-size:11px;font-weight:550;color:#8092aa;letter-spacing:.02em;margin-left:2px}.app-header .proj-bar{gap:5px;flex:none}.app-header .proj-bar select{width:142px;min-width:0;max-width:160px;padding:7px 9px;border-radius:8px;font-size:11px}.app-header .proj-bar button{height:32px;min-width:31px;padding:0 8px;border-radius:8px;font-size:14px}.app-header .project-add{font-size:19px!important}.header-icon-btn{color:#9eb1c9!important;background:#15243a!important;border-color:#2a405e!important}
+.app-header .telemetry{display:flex;align-items:center;justify-content:center;gap:7px;min-width:0;padding:0;overflow:hidden;font:inherit;white-space:nowrap}.metric{height:38px;min-width:67px;padding:5px 9px;display:flex;flex-direction:column;justify-content:center;gap:2px;border:1px solid #243752;border-radius:8px;background:#111f33}.metric span{font:8px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.09em;color:#7f93ad}.metric b{font:600 11px/1.2 ui-monospace,SFMono-Regular,monospace;color:#e0eaf8;font-variant-numeric:tabular-nums}.metric-scan{min-width:82px}.metric-secondary{min-width:64px;background:#0f1b2d}.header-controls{display:flex;align-items:center;gap:10px;min-width:0}.app-header .connection-status{height:34px;padding:0 10px;border-radius:8px;background:#102a25;border-color:#245a48;color:#8ce5bd;font-size:10px}.app-header .header-actions{gap:6px;flex:none}.app-header .header-actions button{height:34px;padding:0 11px;border-radius:8px;font-size:11px}.app-header .runtime-toggle{width:36px;padding:0;font-size:16px}.app-header .compile-btn{background:linear-gradient(135deg,#14795d,#11634f);border-color:#25866b;font-weight:700;letter-spacing:.005em}.app-header #theme-toggle{width:34px;padding:0;font-size:15px}
+@media(max-width:1550px){.app-header{grid-template-columns:minmax(290px,auto) minmax(330px,1fr) auto;gap:10px;padding:0 12px}.app-header .brand-standard{display:none}.metric-secondary:nth-last-child(-n+2){display:none}.app-header .telemetry{gap:5px}.metric{min-width:61px;padding:5px 7px}.metric-scan{min-width:76px}}
+@media(max-width:1180px){.app-header{grid-template-columns:minmax(260px,auto) 1fr auto;gap:8px}.metric-secondary{display:none}.app-header .connection-status{padding:0 8px}.app-header .connection-status #connection-label{display:none}.app-header .compile-btn{font-size:0!important;width:38px;padding:0!important}.app-header .compile-btn:after{content:'⇧';font-size:17px}.app-header .proj-bar select{width:112px}}
+@media(max-width:950px) and (min-width:901px){.app-header .telemetry{display:flex}.app-header{gap:7px;padding:0 9px}.app-header .header-identity{gap:9px}}
+@media(max-width:900px){.app-header{height:auto;min-height:62px;grid-template-columns:1fr auto;grid-template-rows:auto auto;padding:7px 10px;gap:6px}.header-identity{grid-column:1;grid-row:1}.header-controls{grid-column:2;grid-row:1}.app-header .telemetry{grid-column:1/3;grid-row:2;justify-content:flex-start;overflow-x:auto;padding-bottom:1px}.app-header .metric{height:30px;min-width:62px}.app-header .metric span{font-size:7px}.app-header .metric b{font-size:10px}}
+@media(max-width:560px){.app-header .brand-standard,.app-header .header-icon-btn{display:none}.header-identity{gap:9px}.app-header .brand{font-size:13px}.app-header .proj-bar select{width:96px}.app-header .header-actions{gap:4px}.app-header .header-actions button{height:31px;padding:0 7px;font-size:10px}.app-header .connection-status{display:none}.app-header .metric-secondary{display:none}}
 </style>
 </head>
 <body>
-<header>
-  <div class="brand"><span class="brand-mark">⚡</span> SoftPLC <span style="font-weight:500;color:#8190a4">IEC 61131-3</span></div>
-  <div class="proj-bar"><label>Project</label><select id="project-select" onchange="selectProject(this.value)"></select><button class="info" onclick="createProject()">＋</button><button onclick="exportProjectZip()" title="Export project">⇩ ZIP</button><button onclick="document.getElementById('zip-input').click()" title="Import project">⇧ ZIP</button><input id="zip-input" type="file" accept=".zip" hidden onchange="importProjectZip(event)"></div>
-  <div class="top-spacer"></div>
-  <div class="telemetry" aria-label="Scan telemetry"><span>Tick <b id="t-seq">0</b></span><span>Scan <b id="t-scan">0 µs</b></span><span>PLC CPU <b id="t-cpu">0%</b></span><span>App CPU <b id="t-proc-cpu">0%</b></span><span>RAM <b id="t-mem">0 MB</b></span><span>Jitter <b id="t-jit">0 µs</b></span><span>Ovr <b id="t-ovr">0</b></span></div>
-  <div id="connection-status" class="connection-status waiting" title="Состояние WebSocket соединения"><span class="connection-dot"></span><span id="connection-label">Подключение…</span></div>
-  <div class="header-actions"><button id="btn-runtime-toggle" class="runtime-toggle" type="button" onclick="runtimeToggle()" title="Запустить / продолжить выполнение PLC" aria-label="Запустить / продолжить выполнение PLC"><span class="runtime-toggle-icon" aria-hidden="true">▶</span></button><button id="theme-toggle" type="button" title="Переключить тему">☼ Тема</button><button id="btn-online" class="online-btn" onclick="setEditorMode('online')">● Online</button><button class="primary" onclick="compileAndReload()">⚙ Компилировать и загрузить</button></div>
+<header class="app-header">
+  <div class="header-identity">
+    <div class="brand"><span class="brand-mark">⚡</span><span>SoftPLC</span><span class="brand-standard">IEC 61131-3</span></div>
+    <div class="proj-bar"><select id="project-select" aria-label="Проект" onchange="selectProject(this.value)"></select><button class="info project-add" onclick="createProject()" title="Новый проект">＋</button><button class="header-icon-btn" onclick="exportProjectZip()" title="Экспорт проекта">⇩</button><button class="header-icon-btn" onclick="document.getElementById('zip-input').click()" title="Импорт проекта">⇧</button><input id="zip-input" type="file" accept=".zip" hidden onchange="importProjectZip(event)"></div>
+  </div>
+  <div class="telemetry" aria-label="Показатели SoftPLC">
+    <div class="metric metric-scan"><span>SCAN</span><b id="t-scan">0 µs</b></div>
+    <div class="metric"><span>PLC CPU</span><b id="t-cpu">0%</b></div>
+    <div class="metric"><span>APP CPU</span><b id="t-proc-cpu">0%</b></div>
+    <div class="metric"><span>MEMORY</span><b id="t-mem">0 MB</b></div>
+    <div class="metric metric-secondary"><span>JITTER</span><b id="t-jit">0 µs</b></div>
+    <div class="metric metric-secondary"><span>OVERRUN</span><b id="t-ovr">0</b></div>
+    <div class="metric metric-secondary"><span>TICK</span><b id="t-seq">0</b></div>
+  </div>
+  <div class="header-controls">
+    <div id="connection-status" class="connection-status waiting" title="Состояние WebSocket соединения"><span class="connection-dot"></span><span id="connection-label">Подключение…</span></div>
+    <div class="header-actions"><button id="btn-runtime-toggle" class="runtime-toggle" type="button" onclick="runtimeToggle()" title="Запустить / продолжить выполнение PLC" aria-label="Запустить / продолжить выполнение PLC"><span class="runtime-toggle-icon" aria-hidden="true">▶</span></button><button id="theme-toggle" type="button" title="Переключить тему">☼</button><button id="btn-online" class="online-btn" onclick="setEditorMode('online')">● Online</button><button class="primary compile-btn" onclick="compileAndReload()">Компилировать и загрузить</button></div>
+  </div>
 </header>
 <div class="main">
   <section class="pane explorer-pane">
