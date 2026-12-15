@@ -8,15 +8,15 @@ const os = require('os');
 const { execFile } = require('child_process');
 const { WebSocketServer } = require('ws');
 const AdmZip = require('adm-zip');
-const { SoftPlcEngine } = require('./index');
-const { ModbusFieldBus } = require('./modbus');
-const { PluginHost } = require('./plugin-host');
-const { IoManager } = require('./io-manager');
-const { variableMatchesSubscription } = require('./telemetry-filter');
-const { makeTaskInstanceName, resolveTaskDefinitions, buildTaskResourceConfig } = require('./task-config-utils');
+const { SoftPlcEngine } = require('./backend');
+const { ModbusFieldBus } = require('./backend/modbus');
+const { PluginHost } = require('./backend/plugin-host');
+const { IoManager } = require('./backend/io-manager');
+const { variableMatchesSubscription } = require('./backend/telemetry-filter');
+const { makeTaskInstanceName, resolveTaskDefinitions, buildTaskResourceConfig } = require('./backend/task-config-utils');
 
-const { getPaths, ensureDirectories } = require('./platform-manager');
-const { StorageManager } = require('./storage-manager');
+const { getPaths, ensureDirectories } = require('./backend/platform-manager');
+const { StorageManager } = require('./backend/storage-manager');
 const APP_PATHS = getPaths();
 ensureDirectories(APP_PATHS);
 const storage = new StorageManager(APP_PATHS);
@@ -31,7 +31,7 @@ let watchdogTimer = null;
 const PUBLIC_DIR = APP_PATHS.public;
 const SYSTEM_SETTINGS_PATH = APP_PATHS.settingsFile;
 function defaultSystemSettings() {
-    const tc = require('./index').resolveToolchain(APP_PATHS.appRoot);
+    const tc = require('./backend').resolveToolchain(APP_PATHS.appRoot);
     return { tccPath: tc.tcc, iec2cPath: tc.iec2c, matiecLibPath: tc.matiecLib, theme: 'dark', projectsRoot: APP_PATHS.projects, libraryRoot: APP_PATHS.libraries, logLevel: 'info', logFilePath: path.join(APP_PATHS.logs, 'softplc.log'), httpPort: Number(process.env.PORT || 3002), telemetryIntervalMs: 250, wsWatchdogMs: 15000, backupEnabled: true, backupIntervalMinutes: 60, backupRetention: 24, backupRoot: APP_PATHS.backups, portableMode: APP_PATHS.portable };
 }
 function readSystemSettings() {
@@ -483,7 +483,7 @@ function switchProject(projectName, autoStart = true) {
     if (engine.isRunning) engine.stop();
     engine.forcedVars.clear();
     activeProject = safe;
-    const { RetainManager } = require('./retain');
+    const { RetainManager } = require('./backend/retain');
     const buildDir = getProjectBuildDir(activeProject);
     fs.mkdirSync(buildDir, { recursive: true });
     engine.workDir = buildDir;

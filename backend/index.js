@@ -57,8 +57,8 @@ function resolveToolchain(rootDir) {
 
 class SoftPlcEngine {
     constructor(options = {}) {
-        this.workDir = options.workDir || path.join(__dirname, 'build');
-        this.rootDir = options.rootDir || __dirname;
+        this.workDir = options.workDir || path.join(options.rootDir || path.resolve(__dirname, '..'), 'build');
+        this.rootDir = options.rootDir || path.resolve(__dirname, '..');
 
         const tc = resolveToolchain(this.rootDir);
         this.iec2cBin = options.iec2cBin || tc.iec2c;

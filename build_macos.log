@@ -1,1 +1,0 @@
-sudo: ./build_toolchain.sh: command not found

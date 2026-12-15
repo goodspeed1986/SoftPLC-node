@@ -4,8 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { detectPlatform, getPaths, ensureDirectories } = require('../platform-manager');
-const { StorageManager } = require('../storage-manager');
+const { detectPlatform, getPaths, ensureDirectories } = require('../backend/platform-manager');
+const { StorageManager } = require('../backend/storage-manager');
 
 test('detects supported OS and architecture identifiers', () => {
     assert.equal(detectPlatform('win32', 'x64').key, 'win32-x64');

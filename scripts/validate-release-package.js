@@ -24,7 +24,7 @@ if (missing.length) {
 }
 const stat = fs.statSync(executable);
 if (!stat.isFile() || stat.size < 1024 * 1024) throw new Error('Embedded application executable is unexpectedly small.');
-const sourceFiles = ['server.js', 'index.js', 'launcher.js', 'bundler.js', 'codegen.js'];
+const sourceFiles = ['server.js', 'launcher.js', 'backend'];
 const leaked = sourceFiles.filter(file => fs.existsSync(path.join(root, file)));
 if (leaked.length) throw new Error(`Unbundled application source files found in package: ${leaked.join(', ')}`);
 console.log(`Standalone SEA package ${target} validated (${required.length} required entries).`);

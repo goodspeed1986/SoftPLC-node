@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { variableMatchesSubscription } = require('../telemetry-filter');
+const { variableMatchesSubscription } = require('../backend/telemetry-filter');
 
 test('matches a POU local through compiler ownerType metadata', () => {
     assert.equal(variableMatchesSubscription(

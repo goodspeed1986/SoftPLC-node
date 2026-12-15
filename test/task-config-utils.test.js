@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { makeTaskInstanceName } = require('../task-config-utils');
+const { makeTaskInstanceName } = require('../backend/task-config-utils');
 
 test('creates deterministic IEC instance name', () => {
     assert.equal(makeTaskInstanceName('MainTask', 'PRG_Pump'), 'Inst_MainTask_PRG_Pump');
@@ -19,7 +19,7 @@ test('normalizes invalid IEC identifier characters', () => {
 });
 
 test('writes all PROGRAM calls into CONFIGURATION and keeps unrelated resource lines', () => {
-    const { buildTaskResourceConfig } = require('../task-config-utils');
+    const { buildTaskResourceConfig } = require('../backend/task-config-utils');
     const source = `CONFIGURATION C\nRESOURCE R ON PLC\n  VAR_GLOBAL\n    gReady : BOOL;\n  END_VAR\n  TASK Fast(INTERVAL := T#10ms, PRIORITY := 1);\n  PROGRAM OldInst WITH Fast : PRG_Old;\nEND_RESOURCE\nEND_CONFIGURATION\n`;
     const result = buildTaskResourceConfig(source,
         [{name:'Fast', interval:'T#10ms', priority:1}],
@@ -32,7 +32,7 @@ test('writes all PROGRAM calls into CONFIGURATION and keeps unrelated resource l
 });
 
 test('assigns distinct instance names to repeated calls of one PROGRAM', () => {
-    const { buildTaskResourceConfig } = require('../task-config-utils');
+    const { buildTaskResourceConfig } = require('../backend/task-config-utils');
     const source = 'CONFIGURATION C\nRESOURCE R ON PLC\n  TASK Fast(INTERVAL := T#10ms, PRIORITY := 1);\nEND_RESOURCE\nEND_CONFIGURATION';
     const result = buildTaskResourceConfig(source,
         [{name:'Fast',interval:'T#10ms',priority:1}],
@@ -41,7 +41,7 @@ test('assigns distinct instance names to repeated calls of one PROGRAM', () => {
 });
 
 test('preserves existing tasks when the client submits only the selected task', () => {
-    const { mergeTaskDefinitions } = require('../task-config-utils');
+    const { mergeTaskDefinitions } = require('../backend/task-config-utils');
     const merged = mergeTaskDefinitions(
         [{ name: 'MainTask', params: 'INTERVAL := T#10ms, PRIORITY := 1' }],
         [{ name: 'SlowTask', interval: 'T#100ms', priority: 2 }],
@@ -51,7 +51,7 @@ test('preserves existing tasks when the client submits only the selected task', 
 });
 
 test('submitted task settings update existing task without removing other tasks', () => {
-    const { mergeTaskDefinitions } = require('../task-config-utils');
+    const { mergeTaskDefinitions } = require('../backend/task-config-utils');
     const merged = mergeTaskDefinitions(
         [{ name: 'MainTask', interval: 'T#10ms', priority: 1 }, { name: 'SlowTask', interval: 'T#100ms', priority: 2 }],
         [{ name: 'MainTask', interval: 'T#20ms', priority: 3 }]
@@ -64,7 +64,7 @@ test('submitted task settings update existing task without removing other tasks'
 
 
 test('explicit task replacement removes tasks omitted from submitted list', () => {
-    const { resolveTaskDefinitions } = require('../task-config-utils');
+    const { resolveTaskDefinitions } = require('../backend/task-config-utils');
     const resolved = resolveTaskDefinitions(
         [{ name: 'MainTask' }, { name: 'SlowTask' }],
         [{ name: 'MainTask' }, { name: 'SlowTask' }],
@@ -75,7 +75,7 @@ test('explicit task replacement removes tasks omitted from submitted list', () =
 });
 
 test('partial saves still preserve tasks unless replacement is explicitly requested', () => {
-    const { resolveTaskDefinitions } = require('../task-config-utils');
+    const { resolveTaskDefinitions } = require('../backend/task-config-utils');
     const resolved = resolveTaskDefinitions(
         [{ name: 'MainTask' }, { name: 'SlowTask' }],
         [],
@@ -86,7 +86,7 @@ test('partial saves still preserve tasks unless replacement is explicitly reques
 });
 
 test('removing a task removes its TASK declaration and PROGRAM instances from RESOURCE', () => {
-    const { buildTaskResourceConfig } = require('../task-config-utils');
+    const { buildTaskResourceConfig } = require('../backend/task-config-utils');
     const source = `CONFIGURATION C\nRESOURCE R ON PLC\n  TASK Keep(INTERVAL := T#10ms, PRIORITY := 1);\n  TASK RemoveMe(INTERVAL := T#20ms, PRIORITY := 1);\n  PROGRAM KeepInst WITH Keep : PRG_Keep;\n  PROGRAM RemoveInst WITH RemoveMe : PRG_Remove;\nEND_RESOURCE\nEND_CONFIGURATION`;
     const result = buildTaskResourceConfig(source,
         [{ name: 'Keep', interval: 'T#10ms', priority: 1 }],
@@ -98,7 +98,7 @@ test('removing a task removes its TASK declaration and PROGRAM instances from RE
 });
 
 test('removing a PROGRAM call from a task removes only that instance from CONFIGURATION', () => {
-    const { buildTaskResourceConfig } = require('../task-config-utils');
+    const { buildTaskResourceConfig } = require('../backend/task-config-utils');
     const source = `CONFIGURATION C\nRESOURCE R ON PLC\n  TASK MainTask(INTERVAL := T#10ms, PRIORITY := 1);\n  PROGRAM PumpInst WITH MainTask : PRG_Pump;\n  PROGRAM ValveInst WITH MainTask : PRG_Valve;\nEND_RESOURCE\nEND_CONFIGURATION`;
     const result = buildTaskResourceConfig(source,
         [{ name: 'MainTask', interval: 'T#10ms', priority: 1 }],

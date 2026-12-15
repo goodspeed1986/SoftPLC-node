@@ -13,9 +13,7 @@ if (!nodeBinary || !fs.existsSync(nodeBinary)) {
     process.exit(2);
 }
 const include = [
-    'server.js', 'launcher.js', 'index.js', 'bundler.js', 'codegen.js', 'retain.js',
-    'modbus.js', 'plugin-host.js', 'io-manager.js', 'telemetry-filter.js',
-    'task-config-utils.js', 'platform-manager.js', 'storage-manager.js',
+    'server.js', 'launcher.js', 'backend',
     'public', 'plugins', 'node_modules', 'toolchain', 'libraries/standard', 'licenses',
     'README.md', 'LICENSE', 'package.json'
 ];

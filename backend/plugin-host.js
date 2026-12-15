@@ -8,7 +8,7 @@ const EventEmitter = require('events');
 class PluginHost extends EventEmitter {
     constructor(options = {}) {
         super();
-        this.rootDir = options.rootDir || __dirname;
+        this.rootDir = options.rootDir || path.resolve(__dirname, '..');
         this.pluginDir = options.pluginDir || path.join(this.rootDir, 'plugins', 'modbus');
         this.configPath = options.configPath || path.join(this.pluginDir, 'config.json');
         this.child = null;

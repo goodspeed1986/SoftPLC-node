@@ -66,11 +66,36 @@ fi
 if [[ -f "${WORK}/tinycc-src/COPYING" ]]; then
   cp "${WORK}/tinycc-src/COPYING" "${ROOT}/licenses/TINYCC-COPYING"
 fi
-mkdir -p "${OUT}/tcc_runtime/include"
-if [[ -d "${PREFIX}/include" ]]; then cp -R "${PREFIX}/include/." "${OUT}/tcc_runtime/include/"; fi
-if [[ -d "${PREFIX}/lib/tcc" ]]; then
-  mkdir -p "${OUT}/tcc_runtime/lib"
-  cp -R "${PREFIX}/lib/tcc/." "${OUT}/tcc_runtime/lib/"
+# Normalize TinyCC runtime files. Install layouts differ between Unix and
+# MSYS2/Windows; the runtime itself expects lib/tcc/libtcc1.a.
+RUNTIME_INCLUDE="${OUT}/tcc_runtime/include"
+RUNTIME_LIB="${OUT}/tcc_runtime/lib/tcc"
+mkdir -p "${RUNTIME_INCLUDE}" "${RUNTIME_LIB}"
+if [[ -d "${PREFIX}/include" ]]; then
+  cp -R "${PREFIX}/include/." "${RUNTIME_INCLUDE}/"
+fi
+
+# Locate the architecture-specific TinyCC helper archive in either the
+# install prefix or the source/build tree. Do not silently package an empty
+# runtime directory: compilation of generated PLC code may require libtcc1.
+TCC_RUNTIME_ARCHIVE=""
+for candidate in \
+  "${PREFIX}/lib/tcc/libtcc1.a" \
+  "${PREFIX}/lib/libtcc1.a" \
+  "${WORK}/tinycc-src/libtcc1.a" \
+  "${WORK}/tinycc-src/lib/libtcc1.a"; do
+  if [[ -s "${candidate}" ]]; then TCC_RUNTIME_ARCHIVE="${candidate}"; break; fi
+done
+if [[ -z "${TCC_RUNTIME_ARCHIVE}" ]]; then
+  TCC_RUNTIME_ARCHIVE="$(find "${PREFIX}" "${WORK}/tinycc-src" -type f -name 'libtcc1.a' -size +0c -print -quit 2>/dev/null || true)"
+fi
+if [[ -n "${TCC_RUNTIME_ARCHIVE}" ]]; then
+  cp "${TCC_RUNTIME_ARCHIVE}" "${RUNTIME_LIB}/libtcc1.a"
+else
+  echo "TinyCC runtime archive libtcc1.a was not produced. Install prefix: ${PREFIX}; source: ${WORK}/tinycc-src" >&2
+  find "${PREFIX}" "${WORK}/tinycc-src" -maxdepth 4 -type f \
+    \( -name 'libtcc1.a' -o -name 'tcclib.h' -o -name 'stddef.h' \) -print 2>/dev/null || true
+  exit 1
 fi
 
 # Fail early if the compiler binary from the release is not executable/usable.

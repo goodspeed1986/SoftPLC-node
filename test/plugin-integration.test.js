@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { PluginHost } = require('../plugin-host');
+const { PluginHost } = require('../backend/plugin-host');
 
 test('PluginHost loads and normalizes plugin configuration', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'softplc-plugin-'));

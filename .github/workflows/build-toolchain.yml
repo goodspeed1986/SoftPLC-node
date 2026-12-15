@@ -123,6 +123,8 @@ jobs:
           if [ -d toolchain/matiec/lib ]; then ls -la toolchain/matiec/lib; else echo 'toolchain/matiec/lib is missing'; fi
           echo '--- standard headers ---'
           find toolchain/matiec/lib -type f \( -name iec_std_lib.h -o -name ieclib.h \) -print 2>/dev/null || true
+          echo '--- TinyCC runtime ---'
+          find toolchain/${{ matrix.target }}/tcc_runtime -maxdepth 5 -type f -print 2>/dev/null | sort || true
 
       - name: Package toolchain archive (Windows)
         if: matrix.target == 'win32-x64'

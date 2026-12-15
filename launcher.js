@@ -5,7 +5,7 @@ const net = require('net');
 const path = require('path');
 const os = require('os');
 const fs = require('fs');
-const { getPaths } = require('./platform-manager');
+const { getPaths } = require('./backend/platform-manager');
 
 const paths = getPaths({ appRoot: process.env.SOFTPLC_APP_ROOT || __dirname });
 const settingsFile = paths.settingsFile;

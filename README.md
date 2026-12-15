@@ -413,3 +413,16 @@ CI/CD состоит из двух ручных workflow:
 ### Упаковка и защита исходников
 
 Backend JavaScript объединяется через esbuild и встраивается в Node.js Single Executable Application с помощью postject. В дистрибутив не копируются исходные файлы backend приложения. Рядом с бинарником остаются нативный модуль Koffi, frontend assets, плагины, IEC-библиотеки и Toolchain. Это усложняет извлечение исходников, но не является криптографической защитой от реверс-инжиниринга. Для macOS выполняется ad-hoc code signing; для публичной поставки потребуется полноценная подпись и notarization, а для Windows — Authenticode signing.
+
+## Структура backend
+
+Реализация серверной части и PLC runtime находится в `backend/`: `index.js` (SoftPlcEngine), `bundler.js` и `codegen.js` (IEC/ST pipeline), `io-manager.js`, `modbus.js`, `plugin-host.js`, `retain.js`, `telemetry-filter.js`, `task-config-utils.js`, `platform-manager.js`, `storage-manager.js`.
+
+Реализация backend хранится только в `backend/`; дублирующих CommonJS-файлов в корне нет. Корневые `server.js` и `launcher.js` — точки входа приложения. `public/`, `plugins/`, `toolchain/` и `scripts/` остаются в корне как ресурсы интерфейса, драйверов, компиляторов и сборки. Сборочные пакеты включают каталог `backend/` либо встраивают его код в SEA executable.
+
+
+## Структура репозитория и история изменений
+
+Исходный код серверной части и PLC runtime находится в `backend/`. В корне оставлены только точки запуска приложения (`server.js`, `launcher.js`), конфигурация проекта, пользовательский интерфейс (`public/`), драйверы (`plugins/`), Toolchain (`toolchain/`) и инструменты сборки (`scripts/`). Не создавайте копии backend-модулей в корне: при добавлении нового серверного модуля размещайте его в `backend/` и импортируйте через путь `./backend/<module>`.
+
+Все отдельные файлы журнала изменений `CHANGELOG*.md` хранятся в `docs/changelog/`. Новые changelog-файлы также добавляйте только в эту папку. Основной `README.md` остаётся в корне и содержит актуальную документацию и краткое описание структуры проекта.

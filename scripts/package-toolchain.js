@@ -14,7 +14,7 @@ const binaries = [
   path.join(platformDir, win ? 'iec2c.exe' : 'iec2c'),
   path.join(platformDir, win ? 'tcc.exe' : 'tcc')
 ];
-for (const file of [...binaries, sharedLib, path.join(platformDir, 'tcc_runtime', 'include'), path.join(platformDir, 'tcc_runtime', 'lib')]) {
+for (const file of [...binaries, sharedLib, path.join(platformDir, 'tcc_runtime', 'include'), path.join(platformDir, 'tcc_runtime', 'lib', 'tcc', 'libtcc1.a')]) {
   if (!fs.existsSync(file)) throw new Error(`Toolchain component is missing: ${file}`);
 }
 // MatIEC distributions use two valid layouts: lib/C/iec_std_lib.h (upstream
@@ -36,7 +36,7 @@ const checksums = Object.fromEntries(binaries.map(file => [path.basename(file), 
 const manifest = {
   product: 'SoftPLC Toolchain', version, target,
   builtAt: new Date().toISOString(),
-  components: { matiec: 'iec2c', tinycc: 'tcc' },
+  components: { matiec: 'iec2c', tinycc: 'tcc', tinyccRuntime: 'tcc_runtime/lib/tcc/libtcc1.a' },
   matiecLibraryLayout: path.dirname(standardHeader) === sharedLib ? 'root' : 'C',
   sha256: checksums
 };

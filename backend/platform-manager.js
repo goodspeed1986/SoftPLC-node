@@ -18,7 +18,7 @@ function resolveAppRoot(options = {}) {
     if (options.appRoot) return path.resolve(options.appRoot);
     if (process.env.SOFTPLC_APP_ROOT) return path.resolve(process.env.SOFTPLC_APP_ROOT);
     // In development __dirname is the source tree. Packagers set SOFTPLC_APP_ROOT.
-    return path.resolve(__dirname);
+    return path.resolve(__dirname, '..');
 }
 
 function getPaths(options = {}) {
