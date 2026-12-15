@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build target-specific TinyCC and obtain the matching prebuilt MatIEC release.
-# MatIEC is intentionally NOT compiled from source in this workflow.
+# Build target-specific TinyCC and prepare MatIEC for the selected target.
+# Supported release targets: Windows x64, macOS ARM64, Linux x64 and Linux ARM64.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET="${1:?Usage: scripts/build_toolchain.sh <platform-key>}"
 WORK="${ROOT}/.toolchain-build/${TARGET}"
@@ -11,33 +11,35 @@ OUT="${ROOT}/toolchain/${TARGET}"
 JOBS="${BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}"
 
 case "${TARGET}" in
-  win32-x64|macos-arm64|linux-x64|linux-arm64|linux-arm) ;;
+  win32-x64|macos-arm64|linux-x64|linux-arm64) ;;
   *) echo "Unsupported target: ${TARGET}" >&2; exit 2 ;;
 esac
 
 mkdir -p "${WORK}" "${PREFIX}" "${OUT}" "${ROOT}/licenses"
 
-# Pull prebuilt iec2c + MatIEC standard library from Autonomy-Logic releases.
-# MSYS2's default PATH can hide the Windows Node installation supplied by setup-node.
-NODE_CMD="${NODE_BINARY:-}"
-if [[ -z "${NODE_CMD}" ]]; then
-  NODE_CMD="$(command -v node 2>/dev/null || command -v node.exe 2>/dev/null || true)"
-fi
-if [[ -z "${NODE_CMD}" ]] && command -v where.exe >/dev/null 2>&1; then
-  NODE_WIN="$(where.exe node.exe 2>/dev/null | head -n 1 | tr -d '\r')"
-  if [[ -n "${NODE_WIN}" ]] && command -v cygpath >/dev/null 2>&1; then
-    NODE_CMD="$(cygpath -u "${NODE_WIN}")"
-  else
-    NODE_CMD="${NODE_WIN}"
+# Prepare MatIEC from the matching prebuilt release asset.
+{
+  # MSYS2's default PATH can hide the Windows Node installation supplied by setup-node.
+  NODE_CMD="${NODE_BINARY:-}"
+  if [[ -z "${NODE_CMD}" ]]; then
+    NODE_CMD="$(command -v node 2>/dev/null || command -v node.exe 2>/dev/null || true)"
   fi
-fi
-if [[ -z "${NODE_CMD}" ]]; then
-  echo "Node.js executable not found. Ensure actions/setup-node ran and its PATH is inherited by MSYS2." >&2
-  exit 127
-fi
-"${NODE_CMD}" "${ROOT}/scripts/fetch-matiec-release.js" "${TARGET}"
+  if [[ -z "${NODE_CMD}" ]] && command -v where.exe >/dev/null 2>&1; then
+    NODE_WIN="$(where.exe node.exe 2>/dev/null | head -n 1 | tr -d '\r')"
+    if [[ -n "${NODE_WIN}" ]] && command -v cygpath >/dev/null 2>&1; then
+      NODE_CMD="$(cygpath -u "${NODE_WIN}")"
+    else
+      NODE_CMD="${NODE_WIN}"
+    fi
+  fi
+  if [[ -z "${NODE_CMD}" ]]; then
+    echo "Node.js executable not found. Ensure actions/setup-node ran and its PATH is inherited by MSYS2." >&2
+    exit 127
+  fi
+  "${NODE_CMD}" "${ROOT}/scripts/fetch-matiec-release.js" "${TARGET}"
+}
 
-# Build TinyCC natively on the matching GitHub runner (including ARMv7 QEMU).
+# Build TinyCC on a native runner matching the target platform.
 if [[ ! -d "${WORK}/tinycc-src/.git" ]]; then
   git clone --depth 1 https://github.com/TinyCC/tinycc.git "${WORK}/tinycc-src"
 fi

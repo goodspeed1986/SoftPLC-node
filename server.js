@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const net = require('net');
 const os = require('os');
+const { execFile } = require('child_process');
 const { WebSocketServer } = require('ws');
 const AdmZip = require('adm-zip');
 const { SoftPlcEngine } = require('./index');
@@ -1101,7 +1102,19 @@ function configureFileLogging(settings = readSystemSettings()) {
     catch (err) { pluginStatus = { state: 'start_error', message: err.message }; console.error('[PluginHost] Start failed:', err); }
     watchPlcCycles();
     const settings = readSystemSettings(); configureFileLogging(settings); applySystemIntervals(settings);
-    server.listen(Number(settings.httpPort || PORT), () => console.log(`[Web-IDE v1.7 IEC Multi-Lang (ST/SFC/FBD/IL/LD)] Открыто: http://localhost:${PORT}`));
+    server.listen(Number(settings.httpPort || PORT), () => {
+        const address = server.address();
+        const actualPort = address && typeof address === 'object' ? address.port : Number(settings.httpPort || PORT);
+        const url = `http://localhost:${actualPort}`;
+        console.log(`[Web-IDE v1.7 IEC Multi-Lang (ST/SFC/FBD/IL/LD)] Открыто: ${url}`);
+        if (process.env.SOFTPLC_PACKAGED === '1' && process.env.SOFTPLC_NO_BROWSER !== '1') {
+            let command, args;
+            if (process.platform === 'win32') { command = 'cmd.exe'; args = ['/c', 'start', '', url]; }
+            else if (process.platform === 'darwin') { command = 'open'; args = [url]; }
+            else { command = 'xdg-open'; args = [url]; }
+            execFile(command, args, { windowsHide: true }, () => {});
+        }
+    });
 })();
 
 async function shutdown(signal) {

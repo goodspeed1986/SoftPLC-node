@@ -26,7 +26,7 @@ npm install
 
 ### 2. Подготовка тулчейна (iec2c + tcc)
 
-MatIEC (`iec2c` и стандартная библиотека `lib/`) загружается из готовых релизов [Autonomy-Logic/matiec](https://github.com/Autonomy-Logic/matiec/releases). TinyCC собирается под текущую платформу. Для локальной сборки требуется Node.js, npm-зависимости и системный C toolchain.
+MatIEC (`iec2c` и стандартная библиотека `lib/`) загружается из готовых релизов [Autonomy-Logic/matiec](https://github.com/Autonomy-Logic/matiec/releases) для Windows x64, macOS ARM64, Linux x64 и Linux ARM64. TinyCC собирается на runner целевой платформы. Linux ARMv7 временно исключён из CI и релизной матрицы.
 
 ```bash
 npm ci
@@ -35,7 +35,7 @@ npm run build:toolchain:linux-x64  # Linux x64
 bash scripts/build_toolchain.sh <platform-key>
 ```
 
-Поддерживаемые ключи: `win32-x64`, `macos-arm64`, `linux-x64`, `linux-arm64`, `linux-arm`. Для релиза под другие платформы используйте GitHub Actions: сборка выполняется на runner целевой архитектуры. Переменная `MATIEC_RELEASE_TAG` позволяет зафиксировать версию MatIEC; по умолчанию используется latest release.
+Поддерживаемые ключи: `win32-x64`, `macos-arm64`, `linux-x64`, `linux-arm64`. Для каждого target используется runner соответствующей архитектуры. `MATIEC_RELEASE_TAG` фиксирует бинарный release MatIEC; `MATIEC_ASSET_URL` позволяет явно указать архив.
 
 Результат сохраняется в `toolchain/<platform-key>/` и `toolchain/matiec/lib/`.
 
@@ -52,19 +52,12 @@ npm start
 
 ## GitHub Actions / Releases
 
-Workflow [`.github/workflows/build-standalone.yml`](.github/workflows/build-standalone.yml) собирает standalone-пакеты SoftPLC по ручному запуску (`workflow_dispatch`). MatIEC не компилируется: workflow загружает готовый `iec2c` из релизов [Autonomy-Logic/matiec](https://github.com/Autonomy-Logic/matiec/releases). Если в бинарном архиве нет `lib/`, загружается исходный архив того же release tag только ради стандартных заголовков. TinyCC собирается на runner целевой платформы.
+CI/CD разделён на два независимых workflow (оба запускаются вручную через Actions):
 
-| SoftPLC package | GitHub runner |
-|---|---|
-| `SoftPLC-win32-x64.zip` | `windows-2022` + MSYS2 UCRT64 |
-| `SoftPLC-macos-arm64.tar.gz` | `macos-14` |
-| `SoftPLC-linux-x64.tar.gz` | `ubuntu-24.04` |
-| `SoftPLC-linux-arm64.tar.gz` | `ubuntu-24.04-arm` |
-| `SoftPLC-linux-arm.tar.gz` (ARMv7) | `ubuntu-24.04` + QEMU |
+1. **Build SoftPLC Toolchain** (`.github/workflows/build-toolchain.yml`) — собирает MatIEC/TinyCC для Windows x64, macOS ARM64, Linux x64 и Linux ARM64. Публикует версионированные архивы `softplc-toolchain-<target>.zip` в GitHub Release с тегом `toolchain-vX.Y.Z`. Linux ARMv7 временно исключён.
+2. **Build SoftPLC Application** (`.github/workflows/build-standalone.yml`) — скачивает выбранную версию Toolchain Release, собирает приложение в Node.js SEA executable и публикует платформенные пакеты в Release `vX.Y.Z`. В каталоге приложения остаются только исполняемый файл и необходимые runtime-ресурсы (Koffi, Web UI, плагины, библиотеки и Toolchain).
 
-Запуск: **Actions → Build SoftPLC Standalone → Run workflow**. Можно выбрать одну платформу или `all`, задать версию SoftPLC, зафиксировать `matiec_release_tag` или указать точный `matiec_asset_url`, если автоматический выбор релизного asset не подходит. Публикация GitHub Release выполняется при выборе всех платформ и включении `publish_release`.
-
-Локальный скрипт подготовки тулчейна находится в `scripts/build_toolchain.sh`. Он скачивает MatIEC release и собирает TinyCC для текущей платформы.
+Сначала запустите **Build SoftPLC Toolchain**, укажите версию и дождитесь публикации `toolchain-vX.Y.Z`. Затем запустите **Build SoftPLC Application** с той же версией Toolchain. Для публикации общего релиза приложения выберите `target=all` и `publish_release=true`.
 
 ## Online Change (правка без остановки)
 
@@ -133,7 +126,7 @@ Web-IDE ──HTTP/WS──► server.js ──► SoftPlcEngine
 
 - Node.js ≥ 18
 - Тулчейн (см. выше)
-- Linux / Windows x64 (ARM64 / ARMv7 — после кросс-сборки)
+- Windows x64, macOS ARM64, Linux x64 и Linux ARM64
 
 ## Лицензия
 
@@ -365,7 +358,7 @@ The archive is a replacement bundle for the available frontend/backend source fi
 
 ## Автономная установка и каталоги данных
 
-SoftPLC готовится к распространению как standalone runtime package. Для каждой целевой ОС/архитектуры поставляется отдельный пакет с совместимыми Node.js, Koffi, MatIEC (`iec2c`) и TinyCC (`tcc`). Node.js и npm на целевом компьютере не требуются после упаковки.
+SoftPLC распространяется как standalone application directory. Для каждой целевой ОС/архитектуры поставляется отдельный пакет с нативным исполняемым файлом Node.js SEA, Koffi, MatIEC (`iec2c`) и TinyCC (`tcc`). Node.js и npm на целевом компьютере не требуются.
 
 ### Поддерживаемые целевые платформы
 
@@ -373,7 +366,6 @@ SoftPLC готовится к распространению как standalone r
 - macOS ARM64 (`macos-arm64`, Apple Silicon)
 - Linux x64 (`linux-x64`)
 - Linux ARM64 (`linux-arm64`)
-- Linux ARMv7 hard-float (`linux-arm`)
 
 ### Каталоги приложения и пользовательских данных
 
@@ -403,31 +395,21 @@ npm start
 npm run start:standalone
 ```
 
-### Сборка standalone-папки
+### Сборка standalone-бинарника
 
-```bash
-# NODE_BINARY должен указывать на Node.js executable целевой платформы.
-NODE_BINARY=/path/to/target/node npm run package:runtime -- linux-x64
-```
+Сборка выполняется на runner целевой платформы. В workflow устанавливаются `esbuild` и `postject`, JavaScript приложения объединяется и встраивается в Node.js SEA executable. Рядом с executable остаются необходимые ресурсы: `public/`, плагины, стандартные библиотеки, Toolchain, нативный модуль Koffi и отдельный Node.js runtime для запуска изолированных процессов плагинов. Исходные файлы backend приложения (`server.js`, `index.js` и остальные модули) в пакет не копируются.
 
-Перед упаковкой должны быть подготовлены `node_modules` (включая Koffi, собранный для целевой платформы) и `toolchain/<platform>/` с `iec2c`, `tcc`, `tcc_runtime/`, а также `toolchain/matiec/lib/`. Скрипт собирает standalone-папку `dist/SoftPLC-<platform>`; он не выполняет кросс-компиляцию нативных зависимостей автоматически.
-
-**Важно:** на данном этапе реализованы Platform Manager, Storage Manager, миграция старых каталогов, portable layout и launcher. Готовые подписанные установщики Windows/macOS, AppImage и проверенные multi-architecture релизы ещё не сформированы. Для production-релиза нужны отдельные CI jobs на целевых runner'ах, сборка/проверка Koffi и toolchain, подпись macOS/Windows и интеграционные тесты на каждой платформе.
+Локально для сборки требуются Node.js 22.16.0, `npm ci`, `npm install --no-save --no-package-lock esbuild@0.25.5 postject@1.0.0-alpha.6`, а также Toolchain соответствующей платформы. Затем выполните `node scripts/build-app-binary.js <target> <version>`.
 
 ## Standalone releases via GitHub Actions
 
-Standalone packages are built on GitHub Actions; a developer can work locally on macOS and trigger a release build from GitHub without cross-compiling native Node.js modules on the development machine.
+CI/CD состоит из двух ручных workflow:
 
-1. Push the source changes to GitHub.
-2. Open **Actions → Build SoftPLC Standalone → Run workflow**.
-3. Select `all` to build every supported target, or select one target for an artifact-only build.
-4. Optionally enter a version (for example `1.8.0`) and enable **Publish artifacts as a GitHub Release**. Publishing is enabled for the complete `all` matrix so a release is not accidentally incomplete.
-5. Download platform archives from the workflow run or the GitHub Release.
+1. **Actions → Build SoftPLC Toolchain** — выберите `target=all`, задайте `toolchain_version` и включите `publish_toolchain_release`. Workflow собирает MatIEC/TinyCC и публикует архивы `softplc-toolchain-<target>.zip` в release `toolchain-vX.Y.Z`.
+2. **Actions → Build SoftPLC Application** — укажите `version`, ту же `toolchain_version`, выберите `target=all` и включите `publish_release`, если нужно опубликовать итоговый релиз. На выходе формируются Windows Setup `.exe` (Inno Setup), macOS `.dmg` и Linux `.deb` для amd64/arm64.
 
-Targets: `win32-x64`, `macos-arm64`, `linux-x64`, `linux-arm64`, and `linux-arm` (ARMv7, built under QEMU). The workflow installs Node dependencies on the target runner, downloads the matching prebuilt MatIEC release from `Autonomy-Logic/matiec`, builds TinyCC for that target, packages the matching Node.js executable and validates the package layout and Koffi native module.
+Поддерживаемые targets: `win32-x64`, `macos-arm64`, `linux-x64`, `linux-arm64`. Linux ARMv7 временно исключён. Toolchain собирается на runner соответствующей архитектуры; приложение также собирается на нативном runner, чтобы Koffi и SEA executable соответствовали целевой платформе.
 
-### Packaging decision: no `pkg`, no SEA for the first production package
+### Упаковка и защита исходников
 
-SoftPLC is not a simple Node.js command-line program. It loads the native `koffi` addon, launches external MatIEC/TinyCC executables, writes generated C and shared libraries, loads generated `.so`/`.dll` files, and serves editable frontend assets. Therefore the production package is a **self-contained application directory**: a matching Node.js executable plus runtime JavaScript, `node_modules`, `public`, and the target-native toolchain. It does not require Node.js/npm to be installed on the user's computer.
-
-The legacy `vercel/pkg` project is archived and deprecated. Node.js SEA is a viable option for a future small launcher, but it embeds a JavaScript entry point rather than removing the need for external writable native assets; native addons cannot be loaded directly from the SEA read-only VFS and must be extracted to a real filesystem path. Keeping the runtime and native toolchain as explicit files is simpler and more reliable for SoftPLC's compile/load lifecycle.
+Backend JavaScript объединяется через esbuild и встраивается в Node.js Single Executable Application с помощью postject. В дистрибутив не копируются исходные файлы backend приложения. Рядом с бинарником остаются нативный модуль Koffi, frontend assets, плагины, IEC-библиотеки и Toolchain. Это усложняет извлечение исходников, но не является криптографической защитой от реверс-инжиниринга. Для macOS выполняется ad-hoc code signing; для публичной поставки потребуется полноценная подпись и notarization, а для Windows — Authenticode signing.

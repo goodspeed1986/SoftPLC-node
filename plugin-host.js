@@ -57,7 +57,10 @@ class PluginHost extends EventEmitter {
     }
 
     _spawn(entry, args) {
+        const packagedNode = path.join(this.rootDir, 'runtime', process.platform === 'win32' ? 'node.exe' : 'node');
         const child = fork(entry, args, {
+            execPath: fs.existsSync(packagedNode) ? packagedNode : process.execPath,
+            execArgv: [],
             cwd: path.dirname(entry),
             env: { ...process.env, SOFTPLC_PLUGIN_ID: 'modbus' },
             stdio: ['ignore', 'pipe', 'pipe', 'ipc']

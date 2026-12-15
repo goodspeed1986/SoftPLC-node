@@ -9,10 +9,13 @@
     "build:toolchain:linux-x64": "bash scripts/build_toolchain.sh linux-x64",
     "test": "node --test test/*.test.js",
     "test:plugins": "node --test test/plugin-integration.test.js",
-    "package:runtime": "node scripts/package-runtime.js",
+    "package:runtime": "node scripts/build-app-binary.js",
     "start:standalone": "node launcher.js",
     "build:toolchain:ci": "bash scripts/build_toolchain.sh",
-    "validate:package": "node scripts/validate-release-package.js"
+    "validate:package": "node scripts/validate-release-package.js",
+    "build:toolchain:package": "node scripts/package-toolchain.js",
+    "build:app": "node scripts/build-app-binary.js",
+    "extract:toolchain": "node scripts/extract-toolchain.js"
   },
   "engines": {
     "node": ">=18"

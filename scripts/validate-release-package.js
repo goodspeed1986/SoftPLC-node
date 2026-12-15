@@ -5,11 +5,12 @@ const target = process.argv[2];
 if (!target) throw new Error('Usage: node scripts/validate-release-package.js <target>');
 const root = path.resolve(__dirname, '..', 'dist', `SoftPLC-${target}`);
 const win = target.startsWith('win32-');
+const executable = path.join(root, win ? 'SoftPLC.exe' : 'SoftPLC');
 const required = [
+  executable,
   path.join(root, 'runtime', win ? 'node.exe' : 'node'),
-  path.join(root, 'server.js'),
-  path.join(root, 'launcher.js'),
   path.join(root, 'public', 'index.html'),
+  path.join(root, 'plugins', 'modbus', 'config.json'),
   path.join(root, 'node_modules', 'koffi'),
   path.join(root, 'toolchain', target, win ? 'iec2c.exe' : 'iec2c'),
   path.join(root, 'toolchain', target, win ? 'tcc.exe' : 'tcc'),
@@ -21,6 +22,9 @@ if (missing.length) {
   for (const item of missing) console.error(` - ${item}`);
   process.exit(1);
 }
-const koffi = require(path.join(root, 'node_modules', 'koffi'));
-if (!koffi) throw new Error('Koffi native module could not be loaded');
-console.log(`Standalone package ${target} validated (${required.length} required entries).`);
+const stat = fs.statSync(executable);
+if (!stat.isFile() || stat.size < 1024 * 1024) throw new Error('Embedded application executable is unexpectedly small.');
+const sourceFiles = ['server.js', 'index.js', 'launcher.js', 'bundler.js', 'codegen.js'];
+const leaked = sourceFiles.filter(file => fs.existsSync(path.join(root, file)));
+if (leaked.length) throw new Error(`Unbundled application source files found in package: ${leaked.join(', ')}`);
+console.log(`Standalone SEA package ${target} validated (${required.length} required entries).`);
