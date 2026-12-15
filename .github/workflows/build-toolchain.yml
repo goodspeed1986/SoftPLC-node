@@ -113,6 +113,17 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash scripts/build_toolchain.sh "${{ matrix.target }}"
 
+      - name: Diagnose MatIEC library layout
+        if: always()
+        shell: bash
+        run: |
+          echo '--- toolchain output ---'
+          find toolchain -maxdepth 5 -type f -print 2>/dev/null | sort || true
+          echo '--- MatIEC library root ---'
+          if [ -d toolchain/matiec/lib ]; then ls -la toolchain/matiec/lib; else echo 'toolchain/matiec/lib is missing'; fi
+          echo '--- standard headers ---'
+          find toolchain/matiec/lib -type f \( -name iec_std_lib.h -o -name ieclib.h \) -print 2>/dev/null || true
+
       - name: Package toolchain archive (Windows)
         if: matrix.target == 'win32-x64'
         shell: pwsh

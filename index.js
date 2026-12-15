@@ -168,6 +168,7 @@ class SoftPlcEngine {
             '-shared',
             ...(process.platform === 'win32' ? [] : ['-fPIC']),
             `-I${this.matiecLib}`,
+            ...(fs.existsSync(path.join(this.matiecLib, 'C')) ? [`-I${path.join(this.matiecLib, 'C')}`] : []),
             `-I${this.workDir}`,
             cRuntimePath,
             globalsCPath,

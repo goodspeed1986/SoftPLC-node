@@ -14,8 +14,22 @@ const binaries = [
   path.join(platformDir, win ? 'iec2c.exe' : 'iec2c'),
   path.join(platformDir, win ? 'tcc.exe' : 'tcc')
 ];
-for (const file of [...binaries, path.join(sharedLib, 'C'), path.join(platformDir, 'tcc_runtime', 'include'), path.join(platformDir, 'tcc_runtime', 'lib')]) {
+for (const file of [...binaries, sharedLib, path.join(platformDir, 'tcc_runtime', 'include'), path.join(platformDir, 'tcc_runtime', 'lib')]) {
   if (!fs.existsSync(file)) throw new Error(`Toolchain component is missing: ${file}`);
+}
+// MatIEC distributions use two valid layouts: lib/C/iec_std_lib.h (upstream
+// source tree) or headers directly in lib/ (some prebuilt release archives).
+// The previous check required lib/C unconditionally and rejected valid builds
+// for every platform. Accept either canonical layout, but reject empty/wrong lib.
+const headerCandidates = [
+  path.join(sharedLib, 'iec_std_lib.h'),
+  path.join(sharedLib, 'ieclib.h'),
+  path.join(sharedLib, 'C', 'iec_std_lib.h'),
+  path.join(sharedLib, 'C', 'ieclib.h')
+];
+const standardHeader = headerCandidates.find(file => fs.existsSync(file));
+if (!standardHeader) {
+  throw new Error(`MatIEC standard headers not found. Expected iec_std_lib.h or ieclib.h in ${sharedLib} or ${path.join(sharedLib, 'C')}. Contents: ${fs.readdirSync(sharedLib).join(', ')}`);
 }
 const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const checksums = Object.fromEntries(binaries.map(file => [path.basename(file), sha256(file)]));
@@ -23,6 +37,7 @@ const manifest = {
   product: 'SoftPLC Toolchain', version, target,
   builtAt: new Date().toISOString(),
   components: { matiec: 'iec2c', tinycc: 'tcc' },
+  matiecLibraryLayout: path.dirname(standardHeader) === sharedLib ? 'root' : 'C',
   sha256: checksums
 };
 const manifestText = JSON.stringify(manifest, null, 2) + '\n';
