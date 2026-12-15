@@ -58,7 +58,6 @@ jobs:
           - target: linux-arm64
             runner: ubuntu-24.04-arm
             shell: bash
-    if: ${{ inputs.target == 'all' || inputs.target == matrix.target }}
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -69,7 +68,7 @@ jobs:
 
 
       - name: Install Windows build tools
-        if: matrix.target == 'win32-x64'
+        if: matrix.target == 'win32-x64' && (inputs.target == 'all' || inputs.target == matrix.target)
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -82,40 +81,45 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc-c++
 
       - name: Install Linux build tools
-        if: startsWith(matrix.target, 'linux-')
+        if: startsWith(matrix.target, 'linux-') && (inputs.target == 'all' || inputs.target == matrix.target)
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential git
 
       - name: Install macOS build tools
-        if: matrix.target == 'macos-arm64'
+        if: matrix.target == 'macos-arm64' && (inputs.target == 'all' || inputs.target == matrix.target)
         run: |
           brew install make
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
 
       - name: Setup Node.js
+        if: inputs.target == 'all' || inputs.target == matrix.target
         uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
       - name: Show selected build target
+        if: inputs.target == 'all' || inputs.target == matrix.target
         run: |
           echo "Requested target: ${{ inputs.target }}"
           echo "Building target: ${{ matrix.target }}"
           echo "Runner: ${{ matrix.runner }}"
 
       - name: Install dependencies
+        if: inputs.target == 'all' || inputs.target == matrix.target
         run: npm ci
 
       - name: Set package version
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.version != '' }}
+        if: inputs.version != '' && (inputs.target == 'all' || inputs.target == matrix.target)
         run: npm version "${{ inputs.version }}" --no-git-tag-version
 
       - name: Run tests
+        if: inputs.target == 'all' || inputs.target == matrix.target
         run: npm test
 
       - name: Build target Toolchain
+        if: inputs.target == 'all' || inputs.target == matrix.target
         env:
           MATIEC_REPOSITORY: Autonomy-Logic/matiec
           MATIEC_RELEASE_TAG: ${{ inputs.matiec_release_tag }}
@@ -124,6 +128,7 @@ jobs:
         run: bash scripts/build_toolchain.sh "${{ matrix.target }}"
 
       - name: Package standalone runtime
+        if: inputs.target == 'all' || inputs.target == matrix.target
         run: |
           node -p "process.execPath" > node-binary-path.txt
           export NODE_BINARY="$(cat node-binary-path.txt)"
@@ -131,17 +136,18 @@ jobs:
           node scripts/validate-release-package.js "${{ matrix.target }}"
 
       - name: Create archive (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && (inputs.target == 'all' || inputs.target == matrix.target)
         shell: pwsh
         run: |
           $dir = "dist/SoftPLC-${{ matrix.target }}"
           Compress-Archive -Path "$dir/*" -DestinationPath "dist/SoftPLC-${{ matrix.target }}.zip" -Force
 
       - name: Create archive (Unix)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && (inputs.target == 'all' || inputs.target == matrix.target)
         run: tar -C dist -czf "dist/SoftPLC-${{ matrix.target }}.tar.gz" "SoftPLC-${{ matrix.target }}"
 
       - name: Upload build artifact
+        if: inputs.target == 'all' || inputs.target == matrix.target
         uses: actions/upload-artifact@v4
         with:
           name: SoftPLC-${{ matrix.target }}
