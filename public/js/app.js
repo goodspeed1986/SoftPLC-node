@@ -65,6 +65,7 @@ function makeDeclarationRow(d,v,timerFields=[]){let type=(v&&v.iecType)||d.type|
 function syncDeclarationScroll(){let e=$('declaration-editor'),p=$('decl-highlight'),g=$('decl-line-numbers');p.scrollTop=e.scrollTop;p.scrollLeft=e.scrollLeft;if(g)g.scrollTop=e.scrollTop}
 function syncEditorScroll(){let e=$('editor'),p=$('editor-highlight'),g=$('editor-line-numbers');p.scrollTop=e.scrollTop;p.scrollLeft=e.scrollLeft;if(g)g.scrollTop=e.scrollTop}
 let selectedTreeNode='project',currentWorkspaceKind='editor';
+const expandedTreeNodes=new Set(['cat:library']);
 const TREE_CATEGORIES=[
   {id:'library',label:'Library',icon:'▧',title:'Libraries'},
   {id:'fb',label:'FB',icon:'▣',title:'Function Blocks'},
@@ -74,45 +75,51 @@ const TREE_CATEGORIES=[
   {id:'plugins',label:'Plugins',icon:'🔌',title:'Plugins'},
   {id:'functions',label:'Functions',icon:'ƒ',title:'Functions'}
 ];
-function treeNode(id,label,icon,depth=0,active=false,meta=''){return createTreeNodeMarkup({id,label,icon,depth,active,meta,ioEsc})}
+function treeNode(id,label,icon,depth=0,active=false,meta='',opts={}){
+  const expandable=!!opts.expandable,expanded=!!opts.expanded;
+  return `<div class="tree-node ${active?'active':''} ${opts.extraClass||''}" data-node-id="${ioEsc(id)}" style="--tree-depth:${depth}" onclick="selectTreeNode(${ioEsc(JSON.stringify(id))})" oncontextmenu="openTreeMenu(event,${ioEsc(JSON.stringify(id))})"><span class="tree-caret ${expandable?'is-expandable':''}">${expandable?(expanded?'▾':'▸'):''}</span><span class="tree-icon">${icon}</span><span class="tree-label">${ioEsc(label)}</span>${meta?`<span class="tree-count">${ioEsc(meta)}</span>`:''}</div>`;
+}
 function renderTree(){
-  const project=activeProject||'Project';
-  const controllerLabel=controllerConfig.ip||location.hostname||'localhost';
-  let html=`<div class="tree-root">${treeNode('project',project,'📁',0,selectedTreeNode==='project')}</div>`;
-  html+=`<div class="tree-controller">${treeNode('controller',controllerLabel,'▣',1,selectedTreeNode==='controller','PLC')}</div><div class="tree-children">`;
-  const categories={
-    fb:structure.functionBlocks||[],
-    prg:structure.programs||[],
-    functions:structure.functions||[],
-    gvl:(structure.globalVariables&&structure.globalVariables.length?structure.globalVariables:files.filter(f=>/\.gvl$/i.test(f.name)||/^GVL_.+\.st$/i.test(f.name)).map(f=>({name:f.name.replace(/\.(gvl|st)$/i,''),file:f.name})))
-  };
+  const scrollHost=$('project-tree')?.closest('.tree-scroll'),savedScrollTop=scrollHost?.scrollTop||0;
+  const project=activeProject||'Project',controllerLabel=controllerConfig.ip||location.hostname||'localhost';
+  const open=id=>expandedTreeNodes.has(id);
+  let html=`<div class="tree-root">${treeNode('project',project,'▰',0,selectedTreeNode==='project')}</div>`;
+  html+=`<div class="tree-controller">${treeNode('controller',controllerLabel,'▣',0,selectedTreeNode==='controller','PLC')}</div><div class="tree-branch">`;
+  const categories={fb:structure.functionBlocks||[],prg:structure.programs||[],functions:structure.functions||[],gvl:(structure.globalVariables&&structure.globalVariables.length?structure.globalVariables:files.filter(f=>/\.gvl$/i.test(f.name)||/^GVL_.+\.st$/i.test(f.name)).map(f=>({name:f.name.replace(/\.(gvl|st)$/i,''),file:f.name})))};
   for(const c of TREE_CATEGORIES){
-    const arr=categories[c.id]||[];
+    const id='cat:'+c.id,arr=categories[c.id]||[];
     const count=c.id==='tasks'?(structure.tasks||[]).length:c.id==='plugins'?new Set((ioMappingData.channels||[]).map(x=>x.plugin||x.pluginName).filter(Boolean)).size:c.id==='library'?'IEC':arr.length;
-    html+=`<div class="tree-category">${treeNode('cat:'+c.id,c.label,c.icon,2,selectedTreeNode==='cat:'+c.id,typeof count==='number'?String(count):count)}</div>`;
-    if(c.id==='tasks'){
-      for(const t of structure.tasks||[])html+=`<div class="tree-children">${treeNode('task:'+t.name,t.name,'◷',3,selectedTreeNode==='task:'+t.name)}</div>`;
-      if(!(structure.tasks||[]).length)html+=`<div class="tree-empty">Нет задач в CONFIGURATION</div>`;
+    const expandable=c.id==='library';
+    html+=`<div class="tree-category">${treeNode(id,c.label,c.icon,0,selectedTreeNode===id,typeof count==='number'?String(count):count,{expandable,expanded:open(id)})}</div>`;
+    if(c.id==='library'&&!open(id))continue;
+    if(c.id==='library'){
+      html+='<div class="tree-branch tree-library-branch">';
+      const subs=[['library:standard-fb','Standard FB','▣',IEC_LIBRARY_FB.map(([name,desc,call])=>({name,kind:'fb',desc,call}))],['library:standard-fn','Standard Functions','ƒ',IEC_LIBRARY_FN.map(name=>({name,kind:'fn'}))],['library:user','User FB','▧',(userLibraryItems||[]).map(x=>({name:x.name,kind:'user',source:x.source}))]];
+      for(const [sid,label,icon,items] of subs){
+        const expanded=open(sid);
+        html+=treeNode(sid,label,icon,0,selectedTreeNode===sid,String(items.length),{expandable:true,expanded});
+        if(!expanded)continue;
+        html+='<div class="tree-branch tree-library-items">';
+        if(items.length)for(const item of items){
+          html+=`<div class="tree-node library-tree-entry" style="--tree-depth:0" draggable="true" data-library-kind="${item.kind}" data-library-name="${ioEsc(item.name)}" ${item.call?`data-library-call="${ioEsc(item.call)}"`:''} ${item.source?`data-library-source="${ioEsc(item.source)}"`:''} title="Перетащите на редактор ST"><span class="tree-caret"></span><span class="tree-icon">${item.kind==='fn'?'ƒ':'▣'}</span><span class="tree-label">${ioEsc(item.name)}</span><span class="tree-hint">${item.kind==='fn'?'FN':'FB'}</span></div>`;
+        }else if(sid==='library:user')html+='<div class="tree-empty">Пользовательская библиотека пуста</div>';
+        if(sid==='library:user')html+='<button class="tree-inline-action" onclick="createUserLibraryFb()">＋ Создать FB</button>';
+        html+='</div>';
+      }
+      html+='</div>';
+    }else if(c.id==='tasks'){
+      if((structure.tasks||[]).length)for(const t of structure.tasks)html+=treeNode('task:'+t.name,t.name,'◷',1,selectedTreeNode==='task:'+t.name);
+      else html+='<div class="tree-empty">Нет задач в CONFIGURATION</div>';
     }else if(c.id==='plugins'){
       const names=[...new Set((ioMappingData.channels||[]).map(x=>x.plugin||x.pluginName).filter(Boolean))];
-      if(names.length)for(const n of names)html+=`<div class="tree-children">${treeNode('plugin:'+n,n,'↔',3,selectedTreeNode==='plugin:'+n)}</div>`;
-      else html+=`<div class="tree-empty">I/O plugins</div>`;
-    }else if(c.id==='library'){
-      html+=`<div class="tree-children">${treeNode('library:standard-fb','Standard FB','▣',3,selectedTreeNode==='library:standard-fb')}${treeNode('library:standard-fn','Standard Functions','ƒ',3,selectedTreeNode==='library:standard-fn')}${treeNode('library:user','User FB','▧',3,selectedTreeNode==='library:user')}</div>`;
-      if(selectedTreeNode==='library:standard-fb') html+=IEC_LIBRARY_FB.map(([name,desc,call])=>`<div class="tree-children"><div class="tree-node library-tree-entry" draggable="true" data-library-kind="fb" data-library-name="${name}" data-library-call="${ioEsc(call)}" title="Перетащите на редактор ST"><span class="tree-caret"></span><span class="tree-icon">▣</span><span class="tree-label">${name}</span></div></div>`).join('');
-      if(selectedTreeNode==='library:standard-fn') html+=IEC_LIBRARY_FN.map(name=>`<div class="tree-children"><div class="tree-node library-tree-entry" draggable="true" data-library-kind="fn" data-library-name="${name}" title="Перетащите на редактор ST"><span class="tree-caret"></span><span class="tree-icon">ƒ</span><span class="tree-label">${name}</span></div></div>`).join('');
-      if(selectedTreeNode==='library:user') html+=`<div class="tree-children">${(userLibraryItems||[]).map(x=>`<div class="tree-node library-tree-entry" draggable="true" data-library-kind="user" data-library-name="${ioEsc(x.name)}" data-library-source="${ioEsc(x.source)}"><span class="tree-icon">▣</span><span class="tree-label">${ioEsc(x.name)}</span></div>`).join('')}<button onclick="createUserLibraryFb()">＋ Создать FB</button></div>`;
+      if(names.length)for(const n of names)html+=treeNode('plugin:'+n,n,'↔',1,selectedTreeNode==='plugin:'+n);else html+='<div class="tree-empty">I/O plugins</div>';
     }else{
-      for(const obj of arr){
-        const name=obj.name||obj.gvlName||obj.file;
-        const file=obj.file||obj.fileName||name;
-        const id=c.id==='gvl'?'file:'+file:`pou:${c.id}:${name}`;
-        html+=`<div class="tree-children">${treeNode(id,name,c.id==='fb'?'▣':c.id==='gvl'?'▦':c.id==='functions'?'ƒ':'▤',3,selectedTreeNode===id)}</div>`;
-      }
-      if(!arr.length)html+=`<div class="tree-empty">Нет объектов</div>`;
+      if(arr.length)for(const obj of arr){const name=obj.name||obj.gvlName||obj.file,file=obj.file||obj.fileName||name,oid=c.id==='gvl'?'file:'+file:`pou:${c.id}:${name}`;html+=treeNode(oid,name,c.id==='fb'?'▣':c.id==='gvl'?'▦':c.id==='functions'?'ƒ':'▤',1,selectedTreeNode===oid)}
+      else html+='<div class="tree-empty">Нет объектов</div>';
     }
   }
-  html+='</div>';$('project-tree').innerHTML=html;const projectLabel=$('tree-project-label');if(projectLabel)projectLabel.textContent=project;
+  html+='</div>';$('project-tree').innerHTML=html;if(scrollHost)scrollHost.scrollTop=savedScrollTop;
+  const projectLabel=$('tree-project-label');if(projectLabel)projectLabel.textContent=project;
 }
 function findPou(type,name){
   const key=String(name||'').toLowerCase();
@@ -206,10 +213,11 @@ function bindWorkspaceTabEvents() {
 function selectTreeNode(id){
   // Library categories expand in-place in the tree. Keep the active ST editor
   // visible so library entries can be dragged directly onto its code surface.
-  if(id.startsWith('library:')){
-    selectedTreeNode=id; hideTreeMenu();
-    if(id==='library:user') loadUserLibrary().then(()=>renderTree());
-    renderTree(); return;
+  if(id==='cat:library'||id.startsWith('library:')){
+    selectedTreeNode=id;hideTreeMenu();
+    if(expandedTreeNodes.has(id))expandedTreeNodes.delete(id);else expandedTreeNodes.add(id);
+    if(id==='library:user'&&expandedTreeNodes.has(id))loadUserLibrary().then(()=>renderTree());
+    renderTree();return;
   }
   // Flush the currently visible editor before changing documents or workspaces.
   if(currentWorkspaceKind==='editor' && currentFile) saveCurrentToMemory();
