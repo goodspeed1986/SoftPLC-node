@@ -1,10 +1,18 @@
-name: Build SoftPLC Standalone
+name: Build SoftPLC Application
 
 on:
   workflow_dispatch:
     inputs:
+      version:
+        description: Application version (for example 1.8.0)
+        required: true
+        type: string
+      toolchain_version:
+        description: Previously published toolchain version (for example 1.0.0)
+        required: true
+        type: string
       target:
-        description: Target platform (or all)
+        description: Application target (or all)
         required: true
         type: choice
         default: all
@@ -14,25 +22,8 @@ on:
           - macos-arm64
           - linux-x64
           - linux-arm64
-          - linux-arm
-      version:
-        description: Release version (for example 1.8.0). Leave empty for artifact-only build.
-        required: false
-        type: string
-      matiec_release_tag:
-        description: MatIEC binary release tag for non-ARMv7 targets (empty = latest release)
-        required: false
-        type: string
-      matiec_source_ref:
-        description: MatIEC Git branch/tag for Linux ARMv7 source build (empty = default branch)
-        required: false
-        type: string
-      matiec_asset_url:
-        description: Optional exact MatIEC release asset URL (overrides automatic asset selection)
-        required: false
-        type: string
       publish_release:
-        description: Publish artifacts as a GitHub Release
+        description: Publish all four platform installers as a GitHub Release (requires target=all)
         required: true
         type: boolean
         default: false
@@ -45,14 +36,14 @@ env:
 
 jobs:
   build:
-    name: Build ${{ matrix.target }}
+    name: Build SoftPLC ${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: win32-x64
             runner: windows-2022
-            shell: msys2
+            shell: pwsh
           - target: macos-arm64
             runner: macos-15
             shell: bash
@@ -60,142 +51,117 @@ jobs:
             runner: ubuntu-24.04
             shell: bash
           - target: linux-arm64
-            runner: ubuntu-24.04
-            shell: bash
-          - target: linux-arm
-            runner: ubuntu-24.04
+            runner: ubuntu-24.04-arm
             shell: bash
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
-        shell: ${{ matrix.shell }} {0}
+        shell: ${{ matrix.shell }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-
-      - name: Install Windows build tools
-        if: matrix.target == 'win32-x64' && (inputs.target == 'all' || inputs.target == matrix.target)
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: true
-          path-type: inherit
-          install: >-
-            git
-            make
-            mingw-w64-ucrt-x86_64-gcc
-
-      - name: Install Linux build tools
-        if: startsWith(matrix.target, 'linux-') && (inputs.target == 'all' || inputs.target == matrix.target)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential git curl xz-utils autoconf automake libtool flex bison file \
-            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-            gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf binutils-arm-linux-gnueabihf
-
-      - name: Install macOS build tools
-        if: matrix.target == 'macos-arm64' && (inputs.target == 'all' || inputs.target == matrix.target)
-        run: |
-          brew install make
-          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
-
       - name: Setup Node.js
-        if: inputs.target == 'all' || inputs.target == matrix.target
         uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
-      - name: Show selected build target
-        if: inputs.target == 'all' || inputs.target == matrix.target
+      - name: Download matching toolchain release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          echo "Requested target: ${{ inputs.target }}"
-          echo "Building target: ${{ matrix.target }}"
-          echo "Runner: ${{ matrix.runner }}"
+          node -e "require('fs').mkdirSync('.toolchain-download', { recursive: true })"
+          gh release download "toolchain-v${{ inputs.toolchain_version }}" --repo "${{ github.repository }}" --pattern "softplc-toolchain-${{ matrix.target }}.zip" --dir .toolchain-download
+          node -e "const fs=require('fs'); if (!fs.statSync('.toolchain-download/softplc-toolchain-${{ matrix.target }}.zip').size) process.exit(1)"
 
-      - name: Install dependencies
-        if: inputs.target == 'all' || inputs.target == matrix.target
+      - name: Install application dependencies
         run: npm ci
 
-      - name: Set package version
-        if: inputs.version != '' && (inputs.target == 'all' || inputs.target == matrix.target)
+      - name: Install SEA packaging tools
+        run: npm install --no-save --no-package-lock esbuild@0.25.5 postject@1.0.0-alpha.6
+
+      - name: Extract matching toolchain
+        run: node scripts/extract-toolchain.js ".toolchain-download/softplc-toolchain-${{ matrix.target }}.zip" "${{ matrix.target }}" "${{ inputs.toolchain_version }}"
+
+      - name: Set application version
         run: npm version "${{ inputs.version }}" --no-git-tag-version
 
       - name: Run tests
-        if: inputs.target == 'all' || inputs.target == matrix.target
         run: npm test
 
-      - name: Build target Toolchain
-        if: inputs.target == 'all' || inputs.target == matrix.target
-        env:
-          MATIEC_REPOSITORY: Autonomy-Logic/matiec
-          MATIEC_RELEASE_TAG: ${{ inputs.matiec_release_tag }}
-          MATIEC_SOURCE_REF: ${{ inputs.matiec_source_ref }}
-          MATIEC_ASSET_URL: ${{ inputs.matiec_asset_url }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: bash scripts/build_toolchain.sh "${{ matrix.target }}"
+      - name: Build native SoftPLC executable
+        run: node scripts/build-app-binary.js "${{ matrix.target }}" "${{ inputs.version }}"
 
-      - name: Download target Node.js runtime (Linux ARM cross builds)
-        if: startsWith(matrix.target, 'linux-arm') && (inputs.target == 'all' || inputs.target == matrix.target)
-        run: |
-          set -eux
-          NODE_VERSION="${{ env.NODE_VERSION }}"
-          case "${{ matrix.target }}" in
-            linux-arm64) NODE_ARCH=arm64 ;;
-            linux-arm) NODE_ARCH=armv7l ;;
-          esac
-          mkdir -p .target-node
-          curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz"
-          tar -xJf "node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" -C .target-node --strip-components=1
-          test -x .target-node/bin/node
+      - name: Validate application package
+        run: node scripts/validate-release-package.js "${{ matrix.target }}"
 
-      - name: Package standalone runtime
-        if: inputs.target == 'all' || inputs.target == matrix.target
-        run: |
-          if [[ -d .target-node/bin ]]; then
-            export NODE_BINARY="$PWD/.target-node/bin/node"
-          else
-            export NODE_BINARY="$(node -p 'process.execPath')"
-          fi
-          node scripts/package-runtime.js "${{ matrix.target }}"
-          node scripts/validate-release-package.js "${{ matrix.target }}"
+      - name: Install Inno Setup
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
 
-      - name: Create archive (Windows)
-        if: runner.os == 'Windows' && (inputs.target == 'all' || inputs.target == matrix.target)
+      - name: Build Windows installer
+        if: matrix.target == 'win32-x64'
         shell: pwsh
         run: |
-          $dir = "dist/SoftPLC-${{ matrix.target }}"
-          Compress-Archive -Path "$dir/*" -DestinationPath "dist/SoftPLC-${{ matrix.target }}.zip" -Force
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $iscc)) { throw "Inno Setup compiler not found: $iscc" }
+          & $iscc "/DAppVersion=${{ inputs.version }}" ".github\installer\softplc.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Create archive (Unix)
-        if: runner.os != 'Windows' && (inputs.target == 'all' || inputs.target == matrix.target)
-        run: tar -C dist -czf "dist/SoftPLC-${{ matrix.target }}.tar.gz" "SoftPLC-${{ matrix.target }}"
-
-      - name: Upload build artifact
-        if: inputs.target == 'all' || inputs.target == matrix.target
+      - name: Upload Windows installer
+        if: matrix.target == 'win32-x64'
         uses: actions/upload-artifact@v4
         with:
-          name: SoftPLC-${{ matrix.target }}
-          path: dist/SoftPLC-${{ matrix.target }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+          name: SoftPLC-${{ inputs.version }}-win32-x64-installer
+          path: dist/SoftPLC-${{ inputs.version }}-win32-x64-Setup.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Build macOS DMG
+        if: matrix.target == 'macos-arm64'
+        run: bash scripts/package-macos-dmg.sh "${{ inputs.version }}"
+
+      - name: Upload macOS installer image
+        if: matrix.target == 'macos-arm64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoftPLC-${{ inputs.version }}-macos-arm64-installer
+          path: dist/SoftPLC-${{ inputs.version }}-macos-arm64.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Build Linux DEB package
+        if: startsWith(matrix.target, 'linux-')
+        run: node scripts/package-linux-deb.js "${{ matrix.target }}" "${{ inputs.version }}"
+
+      - name: Upload Linux installer package
+        if: startsWith(matrix.target, 'linux-')
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoftPLC-${{ inputs.version }}-${{ matrix.target }}-installer
+          path: ${{ matrix.target == 'linux-x64' && format('dist/softplc_{0}_amd64.deb', inputs.version) || format('dist/softplc_{0}_arm64.deb', inputs.version) }}
           if-no-files-found: error
           retention-days: 30
 
   publish:
-    name: Publish GitHub Release
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release == true && inputs.version != '' && inputs.target == 'all' }}
+    name: Publish SoftPLC application release
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release == true && inputs.target == 'all' }}
     needs: [build]
     runs-on: ubuntu-24.04
     steps:
-      - name: Download all platform artifacts
+      - name: Download all platform packages
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
-      - name: Publish release
+
+      - name: Publish application release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ inputs.version }}
           name: SoftPLC v${{ inputs.version }}
+          target_commitish: ${{ github.sha }}
           generate_release_notes: true
           files: release-assets/*

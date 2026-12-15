@@ -1,0 +1,152 @@
+name: Build SoftPLC Toolchain
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Toolchain target (or all)
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - win32-x64
+          - macos-arm64
+          - linux-x64
+          - linux-arm64
+      toolchain_version:
+        description: Toolchain version (for example 1.0.0)
+        required: true
+        type: string
+        default: '1.0.0'
+      matiec_release_tag:
+        description: MatIEC release tag (empty = latest)
+        required: false
+        type: string
+      matiec_asset_url:
+        description: Optional exact MatIEC asset URL
+        required: false
+        type: string
+      publish_toolchain_release:
+        description: Publish all four platform toolchains to GitHub Releases (requires target=all)
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  NODE_VERSION: '22.16.0'
+
+jobs:
+  build:
+    name: Build toolchain ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: win32-x64
+            runner: windows-2022
+            shell: msys2
+          - target: macos-arm64
+            runner: macos-15
+            shell: bash
+          - target: linux-x64
+            runner: ubuntu-24.04
+            shell: bash
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            shell: bash
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: ${{ matrix.shell }} {0}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Windows build tools
+        if: matrix.target == 'win32-x64'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          path-type: inherit
+          install: >-
+            git
+            make
+            mingw-w64-ucrt-x86_64-gcc
+
+      - name: Install Linux build tools
+        if: startsWith(matrix.target, 'linux-')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git curl xz-utils autoconf automake libtool flex bison file
+
+      - name: Install macOS build tools
+        if: matrix.target == 'macos-arm64'
+        run: |
+          brew install make
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies (Windows)
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        run: npm ci
+
+      - name: Install dependencies (Unix)
+        if: matrix.target != 'win32-x64'
+        run: npm ci
+
+      - name: Build MatIEC and TinyCC
+        env:
+          MATIEC_REPOSITORY: Autonomy-Logic/matiec
+          MATIEC_RELEASE_TAG: ${{ inputs.matiec_release_tag }}
+          MATIEC_ASSET_URL: ${{ inputs.matiec_asset_url }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash scripts/build_toolchain.sh "${{ matrix.target }}"
+
+      - name: Package toolchain archive (Windows)
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        run: node scripts/package-toolchain.js "${{ matrix.target }}" "${{ inputs.toolchain_version }}"
+
+      - name: Package toolchain archive (Unix)
+        if: matrix.target != 'win32-x64'
+        run: node scripts/package-toolchain.js "${{ matrix.target }}" "${{ inputs.toolchain_version }}"
+
+      - name: Upload toolchain artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: softplc-toolchain-${{ matrix.target }}
+          path: dist/softplc-toolchain-${{ matrix.target }}.zip
+          if-no-files-found: error
+          retention-days: 90
+
+  publish:
+    name: Publish versioned toolchain release
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_toolchain_release == true && inputs.target == 'all' }}
+    needs: [build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download platform toolchains
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish toolchain release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: toolchain-v${{ inputs.toolchain_version }}
+          name: SoftPLC Toolchain v${{ inputs.toolchain_version }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: release-assets/*.zip
