@@ -56,7 +56,10 @@ jobs:
             runner: ubuntu-24.04
             shell: bash
           - target: linux-arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-24.04
+            shell: bash
+          - target: linux-arm
+            runner: ubuntu-24.04
             shell: bash
     runs-on: ${{ matrix.runner }}
     defaults:
@@ -78,13 +81,14 @@ jobs:
             git
             make
             mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-gcc-c++
 
       - name: Install Linux build tools
         if: startsWith(matrix.target, 'linux-') && (inputs.target == 'all' || inputs.target == matrix.target)
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential git
+          sudo apt-get install -y build-essential git curl xz-utils \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf binutils-arm-linux-gnueabihf
 
       - name: Install macOS build tools
         if: matrix.target == 'macos-arm64' && (inputs.target == 'all' || inputs.target == matrix.target)
@@ -127,11 +131,28 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash scripts/build_toolchain.sh "${{ matrix.target }}"
 
+      - name: Download target Node.js runtime (Linux ARM cross builds)
+        if: startsWith(matrix.target, 'linux-arm') && (inputs.target == 'all' || inputs.target == matrix.target)
+        run: |
+          set -eux
+          NODE_VERSION="${{ env.NODE_VERSION }}"
+          case "${{ matrix.target }}" in
+            linux-arm64) NODE_ARCH=arm64 ;;
+            linux-arm) NODE_ARCH=armv7l ;;
+          esac
+          mkdir -p .target-node
+          curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz"
+          tar -xJf "node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" -C .target-node --strip-components=1
+          test -x .target-node/bin/node
+
       - name: Package standalone runtime
         if: inputs.target == 'all' || inputs.target == matrix.target
         run: |
-          node -p "process.execPath" > node-binary-path.txt
-          export NODE_BINARY="$(cat node-binary-path.txt)"
+          if [[ -d .target-node/bin ]]; then
+            export NODE_BINARY="$PWD/.target-node/bin/node"
+          else
+            export NODE_BINARY="$(node -p 'process.execPath')"
+          fi
           node scripts/package-runtime.js "${{ matrix.target }}"
           node scripts/validate-release-package.js "${{ matrix.target }}"
 
@@ -155,47 +176,10 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  build-linux-armv7:
-    name: Build linux-armv7 (QEMU)
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'linux-arm' }}
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build inside ARMv7 container
-        uses: uraimo/run-on-arch-action@v2
-        with:
-          arch: armv7
-          distro: bookworm
-          githubToken: ${{ github.token }}
-          install: |
-            apt-get update
-            apt-get install -y build-essential git curl xz-utils python3
-          run: |
-            set -eux
-            NODE_VERSION="${{ env.NODE_VERSION }}"
-            curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-armv7l.tar.xz"
-            tar -xJf "node-v${NODE_VERSION}-linux-armv7l.tar.xz"
-            export PATH="$PWD/node-v${NODE_VERSION}-linux-armv7l/bin:$PATH"
-            npm ci
-            if [ -n "${{ inputs.version }}" ]; then npm version "${{ inputs.version }}" --no-git-tag-version; fi
-            npm test
-            MATIEC_REPOSITORY=Autonomy-Logic/matiec MATIEC_RELEASE_TAG='${{ inputs.matiec_release_tag }}' MATIEC_ASSET_URL='${{ inputs.matiec_asset_url }}' GITHUB_TOKEN='${{ github.token }}' bash scripts/build_toolchain.sh linux-arm
-            export NODE_BINARY="$(command -v node)"
-            node scripts/package-runtime.js linux-arm
-            node scripts/validate-release-package.js linux-arm
-            tar -C dist -czf "dist/SoftPLC-linux-arm.tar.gz" SoftPLC-linux-arm
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: SoftPLC-linux-arm
-          path: dist/SoftPLC-linux-arm.tar.gz
-          if-no-files-found: error
-          retention-days: 30
-
   publish:
     name: Publish GitHub Release
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release == true && inputs.version != '' && inputs.target == 'all' }}
-    needs: [build, build-linux-armv7]
+    needs: [build]
     runs-on: ubuntu-24.04
     steps:
       - name: Download all platform artifacts
