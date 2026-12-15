@@ -92,11 +92,15 @@ END_PROGRAM
 CONFIGURATION STD_CONF
 VAR_GLOBAL
 
+                                             
+                                        
+
               
     gStart1 : BOOL := FALSE;
 END_VAR
     RESOURCE STD_RESSOURCE ON PLC
         TASK MainTask(INTERVAL := T#10ms, PRIORITY := 1);
         PROGRAM MainInst WITH MainTask : PRG_Conveyor;
+        PROGRAM Inst_MainTask_Main WITH MainTask : Main;
     END_RESOURCE
 END_CONFIGURATION

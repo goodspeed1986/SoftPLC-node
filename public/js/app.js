@@ -65,62 +65,79 @@ function makeDeclarationRow(d,v,timerFields=[]){let type=(v&&v.iecType)||d.type|
 function syncDeclarationScroll(){let e=$('declaration-editor'),p=$('decl-highlight'),g=$('decl-line-numbers');p.scrollTop=e.scrollTop;p.scrollLeft=e.scrollLeft;if(g)g.scrollTop=e.scrollTop}
 function syncEditorScroll(){let e=$('editor'),p=$('editor-highlight'),g=$('editor-line-numbers');p.scrollTop=e.scrollTop;p.scrollLeft=e.scrollLeft;if(g)g.scrollTop=e.scrollTop}
 let selectedTreeNode='project',currentWorkspaceKind='editor';
-const expandedTreeNodes=new Set(['cat:library']);
+const expandedTreeNodes=new Set(['cat:prg']);
+// Explorer folders are virtual project metadata: source files remain in src/ and
+// compilation order / IEC include paths are not affected by visual grouping.
+const treeFolderState={folders:{},assignments:{}};
+function treeFolderStorageKey(){return `softplc-tree-folders:${activeProject||'default'}`}
+async function loadTreeFolderState(){try{const r=await apiFetch('/api/project/tree-layout'),d=await r.json(),x=d.layout||{};treeFolderState.folders=x.folders||{};treeFolderState.assignments=x.assignments||{}}catch(_){treeFolderState.folders={};treeFolderState.assignments={}}}
+async function saveTreeFolderState(){const r=await apiFetch('/api/project/tree-layout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(treeFolderState)});const d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||'Не удалось сохранить структуру дерева');treeFolderState.folders=d.layout.folders||{};treeFolderState.assignments=d.layout.assignments||{}}
 const TREE_CATEGORIES=[
-  {id:'library',label:'Library',icon:'▧',title:'Libraries'},
-  {id:'fb',label:'FB',icon:'▣',title:'Function Blocks'},
   {id:'prg',label:'PRG',icon:'▤',title:'Programs'},
-  {id:'gvl',label:'GVL',icon:'▦',title:'Global Variables'},
-  {id:'tasks',label:'Tasks',icon:'☷',title:'Tasks'},
-  {id:'plugins',label:'Plugins',icon:'🔌',title:'Plugins'},
-  {id:'functions',label:'Functions',icon:'ƒ',title:'Functions'}
+  {id:'fb',label:'FB',icon:'▣',title:'Function Blocks'},
+  {id:'functions',label:'Functions',icon:'ƒ',title:'Functions'},
+  {id:'tasks',label:'Tasks',icon:'◷',title:'Tasks'},
+  {id:'plugins',label:'Plugins',icon:'↔',title:'Plugins'},
+  {id:'library',label:'Library',icon:'▧',title:'Libraries'},
+  {id:'gvl',label:'GVL',icon:'▦',title:'Global Variables'}
 ];
 function treeNode(id,label,icon,depth=0,active=false,meta='',opts={}){
   const expandable=!!opts.expandable,expanded=!!opts.expanded;
   return `<div class="tree-node ${active?'active':''} ${opts.extraClass||''}" data-node-id="${ioEsc(id)}" style="--tree-depth:${depth}" onclick="selectTreeNode(${ioEsc(JSON.stringify(id))})" oncontextmenu="openTreeMenu(event,${ioEsc(JSON.stringify(id))})"><span class="tree-caret ${expandable?'is-expandable':''}">${expandable?(expanded?'▾':'▸'):''}</span><span class="tree-icon">${icon}</span><span class="tree-label">${ioEsc(label)}</span>${meta?`<span class="tree-count">${ioEsc(meta)}</span>`:''}</div>`;
+}
+function categoryObjects(category){
+  if(category==='tasks')return (structure.tasks||[]).map(x=>({name:x.name,id:'task:'+x.name,icon:'◷',kind:'task'}));
+  if(category==='plugins')return [...new Set((ioMappingData.channels||[]).map(x=>x.plugin||x.pluginName).filter(Boolean))].map(n=>({name:n,id:'plugin:'+n,icon:'↔',kind:'plugin'}));
+  if(category==='gvl')return (structure.globalVariables&&structure.globalVariables.length?structure.globalVariables:files.filter(f=>/\.gvl$/i.test(f.name)||/^GVL_.+\.st$/i.test(f.name)).map(f=>({name:f.name.replace(/\.(gvl|st)$/i,''),file:f.name}))).map(o=>({name:o.name||o.gvlName||o.file,id:'file:'+(o.file||o.fileName||o.name),icon:'▦',kind:'file'}));
+  const source=category==='fb'?structure.functionBlocks:category==='functions'?structure.functions:structure.programs;
+  return (source||[]).map(o=>{const name=o.name||o.file,file=o.file||o.fileName||name;return {name,id:`pou:${category}:${name}`,icon:category==='fb'?'▣':category==='functions'?'ƒ':'▤',kind:'pou',file}});
+}
+function renderTreeObjects(category,items,depth){
+  const folders=treeFolderState.folders[category]||[],assign=treeFolderState.assignments[category]||{};
+  let html='';
+  const renderItem=item=>treeNode(item.id,item.name,item.icon,depth,selectedTreeNode===item.id,'');
+  for(const folder of folders){
+    const fid=`folder:${category}:${folder}`,expanded=expandedTreeNodes.has(fid);
+    const children=items.filter(x=>assign[x.id]===folder);
+    html+=treeNode(fid,folder,'▰',depth,selectedTreeNode===fid,String(children.length),{expandable:true,expanded,extraClass:'tree-folder-node'});
+    if(expanded){html+='<div class="tree-children tree-folder-children">';if(children.length)html+=children.map(renderItem).join('');else html+='<div class="tree-empty">Папка пуста</div>';html+='</div>'}
+  }
+  const loose=items.filter(x=>!assign[x.id]||!folders.includes(assign[x.id]));
+  if(loose.length)html+=loose.map(renderItem).join('');
+  else if(!items.length&&!folders.length)html+='<div class="tree-empty">Нет объектов</div>';
+  return html;
 }
 function renderTree(){
   const scrollHost=$('project-tree')?.closest('.tree-scroll'),savedScrollTop=scrollHost?.scrollTop||0;
   const project=activeProject||'Project',controllerLabel=controllerConfig.ip||location.hostname||'localhost';
   const open=id=>expandedTreeNodes.has(id);
   let html=`<div class="tree-root">${treeNode('project',project,'▰',0,selectedTreeNode==='project')}</div>`;
-  html+=`<div class="tree-controller">${treeNode('controller',controllerLabel,'▣',0,selectedTreeNode==='controller','PLC')}</div><div class="tree-branch">`;
-  const categories={fb:structure.functionBlocks||[],prg:structure.programs||[],functions:structure.functions||[],gvl:(structure.globalVariables&&structure.globalVariables.length?structure.globalVariables:files.filter(f=>/\.gvl$/i.test(f.name)||/^GVL_.+\.st$/i.test(f.name)).map(f=>({name:f.name.replace(/\.(gvl|st)$/i,''),file:f.name})))};
+  html+=`<div class="tree-controller">${treeNode('controller',controllerLabel,'▣',0,selectedTreeNode==='controller','PLC')}</div><div class="tree-branch tree-project-branches">`;
   for(const c of TREE_CATEGORIES){
-    const id='cat:'+c.id,arr=categories[c.id]||[];
-    const count=c.id==='tasks'?(structure.tasks||[]).length:c.id==='plugins'?new Set((ioMappingData.channels||[]).map(x=>x.plugin||x.pluginName).filter(Boolean)).size:c.id==='library'?'IEC':arr.length;
-    const expandable=c.id==='library';
-    html+=`<div class="tree-category">${treeNode(id,c.label,c.icon,0,selectedTreeNode===id,typeof count==='number'?String(count):count,{expandable,expanded:open(id)})}</div>`;
-    if(c.id==='library'&&!open(id))continue;
+    const id='cat:'+c.id,items=categoryObjects(c.id);
+    const count=c.id==='library'?'IEC':String(items.length);
+    const expandable=true,expanded=open(id);
+    html+=`<div class="tree-category">${treeNode(id,c.label,c.icon,0,selectedTreeNode===id,count,{expandable,expanded})}</div>`;
+    if(!expanded)continue;
     if(c.id==='library'){
-      html+='<div class="tree-branch tree-library-branch">';
+      html+='<div class="tree-children tree-library-branch">';
       const subs=[['library:standard-fb','Standard FB','▣',IEC_LIBRARY_FB.map(([name,desc,call])=>({name,kind:'fb',desc,call}))],['library:standard-fn','Standard Functions','ƒ',IEC_LIBRARY_FN.map(name=>({name,kind:'fn'}))],['library:user','User FB','▧',(userLibraryItems||[]).map(x=>({name:x.name,kind:'user',source:x.source}))]];
-      for(const [sid,label,icon,items] of subs){
-        const expanded=open(sid);
-        html+=treeNode(sid,label,icon,0,selectedTreeNode===sid,String(items.length),{expandable:true,expanded});
-        if(!expanded)continue;
-        html+='<div class="tree-branch tree-library-items">';
-        if(items.length)for(const item of items){
-          html+=`<div class="tree-node library-tree-entry" style="--tree-depth:0" draggable="true" data-library-kind="${item.kind}" data-library-name="${ioEsc(item.name)}" ${item.call?`data-library-call="${ioEsc(item.call)}"`:''} ${item.source?`data-library-source="${ioEsc(item.source)}"`:''} title="Перетащите на редактор ST"><span class="tree-caret"></span><span class="tree-icon">${item.kind==='fn'?'ƒ':'▣'}</span><span class="tree-label">${ioEsc(item.name)}</span><span class="tree-hint">${item.kind==='fn'?'FN':'FB'}</span></div>`;
-        }else if(sid==='library:user')html+='<div class="tree-empty">Пользовательская библиотека пуста</div>';
-        if(sid==='library:user')html+='<button class="tree-inline-action" onclick="createUserLibraryFb()">＋ Создать FB</button>';
-        html+='</div>';
-      }
+      for(const [sid,label,icon,entries] of subs){const expandedSub=open(sid);html+=treeNode(sid,label,icon,1,selectedTreeNode===sid,String(entries.length),{expandable:true,expanded:expandedSub});if(!expandedSub)continue;html+='<div class="tree-children tree-library-items">';if(entries.length)for(const item of entries)html+=`<div class="tree-node library-tree-entry" style="--tree-depth:2" draggable="true" data-library-kind="${item.kind}" data-library-name="${ioEsc(item.name)}" ${item.call?`data-library-call="${ioEsc(item.call)}"`:''} ${item.source?`data-library-source="${ioEsc(item.source)}"`:''} title="Перетащите на редактор ST"><span class="tree-caret"></span><span class="tree-icon">${item.kind==='fn'?'ƒ':'▣'}</span><span class="tree-label">${ioEsc(item.name)}</span><span class="tree-hint">${item.kind==='fn'?'FN':'FB'}</span></div>`;else if(sid==='library:user')html+='<div class="tree-empty">Пользовательская библиотека пуста</div>';if(sid==='library:user')html+='<button class="tree-inline-action" onclick="createUserLibraryFb()">＋ Создать FB</button>';html+='</div>'}
       html+='</div>';
-    }else if(c.id==='tasks'){
-      if((structure.tasks||[]).length)for(const t of structure.tasks)html+=treeNode('task:'+t.name,t.name,'◷',1,selectedTreeNode==='task:'+t.name);
-      else html+='<div class="tree-empty">Нет задач в CONFIGURATION</div>';
-    }else if(c.id==='plugins'){
-      const names=[...new Set((ioMappingData.channels||[]).map(x=>x.plugin||x.pluginName).filter(Boolean))];
-      if(names.length)for(const n of names)html+=treeNode('plugin:'+n,n,'↔',1,selectedTreeNode==='plugin:'+n);else html+='<div class="tree-empty">I/O plugins</div>';
     }else{
-      if(arr.length)for(const obj of arr){const name=obj.name||obj.gvlName||obj.file,file=obj.file||obj.fileName||name,oid=c.id==='gvl'?'file:'+file:`pou:${c.id}:${name}`;html+=treeNode(oid,name,c.id==='fb'?'▣':c.id==='gvl'?'▦':c.id==='functions'?'ƒ':'▤',1,selectedTreeNode===oid)}
-      else html+='<div class="tree-empty">Нет объектов</div>';
+      html+='<div class="tree-children tree-category-children">';
+      const objects=categoryObjects(c.id);
+      html+=renderTreeObjects(c.id,objects,1);
+      if(c.id==='prg'||c.id==='fb'||c.id==='functions'||c.id==='gvl')html+=`<button class="tree-inline-action" onclick="createTreeObject('${c.id==='prg'?'PROGRAM':c.id==='fb'?'FUNCTION_BLOCK':c.id==='functions'?'FUNCTION':'GVL'}')">＋ Создать ${c.label}</button>`;
+      html+='</div>';
     }
   }
   html+='</div>';$('project-tree').innerHTML=html;if(scrollHost)scrollHost.scrollTop=savedScrollTop;
   const projectLabel=$('tree-project-label');if(projectLabel)projectLabel.textContent=project;
 }
+async function createTreeFolder(category){if(!TREE_CATEGORIES.some(x=>x.id===category&&x.id!=='library'))return;const name=prompt('Имя папки:');if(!name)return;const safe=name.trim();if(!safe||/[\\/:*?"<>|]/.test(safe))return alert('Недопустимое имя папки');const list=treeFolderState.folders[category]||(treeFolderState.folders[category]=[]);if(list.some(x=>x.toLowerCase()===safe.toLowerCase()))return alert('Папка с таким именем уже существует');list.push(safe);expandedTreeNodes.add('cat:'+category);expandedTreeNodes.add(`folder:${category}:${safe}`);try{await saveTreeFolderState();renderTree()}catch(e){alert(e.message)}}
+async function moveTreeItemToFolder(category,itemId){const folders=treeFolderState.folders[category]||[];if(!folders.length)return alert('Сначала создайте папку в этой категории');const choice=prompt('Введите имя папки для перемещения (пусто — убрать из папки):',folders[0]);if(choice===null)return;const name=choice.trim();if(name&&!folders.includes(name))return alert('Папка не найдена');const a=treeFolderState.assignments[category]||(treeFolderState.assignments[category]={});if(name)a[itemId]=name;else delete a[itemId];try{await saveTreeFolderState();renderTree()}catch(e){alert(e.message)}}
+async function deleteTreeFolder(category,name){if(!confirm(`Удалить папку «${name}»? Объекты останутся в категории.`))return;treeFolderState.folders[category]=(treeFolderState.folders[category]||[]).filter(x=>x!==name);const a=treeFolderState.assignments[category]||{};for(const [id,folder] of Object.entries(a))if(folder===name)delete a[id];expandedTreeNodes.delete(`folder:${category}:${name}`);try{await saveTreeFolderState();renderTree()}catch(e){alert(e.message)}}
 function findPou(type,name){
   const key=String(name||'').toLowerCase();
   const normalized=String(type||'').toLowerCase();
@@ -213,10 +230,11 @@ function bindWorkspaceTabEvents() {
 function selectTreeNode(id){
   // Library categories expand in-place in the tree. Keep the active ST editor
   // visible so library entries can be dragged directly onto its code surface.
-  if(id==='cat:library'||id.startsWith('library:')){
+  if(id.startsWith('cat:')||id.startsWith('library:')||id.startsWith('folder:')){
     selectedTreeNode=id;hideTreeMenu();
     if(expandedTreeNodes.has(id))expandedTreeNodes.delete(id);else expandedTreeNodes.add(id);
     if(id==='library:user'&&expandedTreeNodes.has(id))loadUserLibrary().then(()=>renderTree());
+    if(id.startsWith('cat:')&&['tasks','plugins'].includes(id.slice(4))){currentWorkspaceKind=id.slice(4);showObjectWorkspace(currentWorkspaceKind);syncVariableSubscription();}
     renderTree();return;
   }
   // Flush the currently visible editor before changing documents or workspaces.
@@ -237,6 +255,9 @@ function openTreeMenu(event,nodeId){
   const menu=$('tree-context-menu'),items=[];
   const addPou=(type,label)=>items.push(['＋ Создать '+label,()=>createTreeObject(type)]);
   const category=nodeId.startsWith('cat:')?nodeId.slice(4):'';
+  if(category&&category!=='library')items.push(['＋ Создать папку',()=>createTreeFolder(category)]);
+  if(nodeId.startsWith('folder:')){const [,folderCategory,...folderParts]=nodeId.split(':');const folderName=folderParts.join(':');items.push(['Удалить папку',()=>deleteTreeFolder(folderCategory,folderName)]);}
+  if(nodeId.startsWith('pou:')||nodeId.startsWith('file:')||nodeId.startsWith('task:')||nodeId.startsWith('plugin:')){const itemCategory=nodeId.startsWith('pou:')?nodeId.split(':')[1]:nodeId.startsWith('task:')?'tasks':nodeId.startsWith('plugin:')?'plugins':'gvl';items.push(['Переместить в папку…',()=>moveTreeItemToFolder(itemCategory,nodeId)]);}
   if(nodeId==='project'||nodeId==='controller'){
     addPou('PROGRAM','PROGRAM');addPou('FUNCTION_BLOCK','FUNCTION_BLOCK');addPou('FUNCTION','FUNCTION');items.push(['＋ Создать GVL',()=>createTreeObject('GVL')]);
     items.push(['Настроить Tasks',()=>selectTreeNode('cat:tasks')],['Настроить Plugins / I/O',()=>selectTreeNode('cat:plugins')]);
@@ -543,7 +564,7 @@ async function loadFiles(){
 
 async function loadControllerConfig(){try{const r=await apiFetch('/api/controller');if(!r.ok)return;const d=await r.json();controllerConfig={ip:String(d.ip||'')};}catch(_){controllerConfig={ip:''}}}
 async function saveControllerConfig(){const ip=$('controller-ip-input')?.value.trim()||'';if(ip&&!isValidIpv4(ip))return alert('Введите IPv4 адрес контроллера');const r=await apiFetch('/api/controller',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ip})});const d=await r.json();if(!r.ok||!d.ok)return alert(d.error||'Не удалось сохранить IP');controllerConfig={ip:d.ip||ip};renderTree();showObjectWorkspace('controller');logMsg('IP контроллера сохранён в конфигурации проекта','#42d392')}
-async function loadProjects(){let r=await apiFetch('/api/projects'),d=await r.json();projectDirty=false;appState.projectDirty=false;sourceParts={};currentWorkspaceKind='project';selectedTreeNode='project';activeProject=d.activeProject;projects=d.projects||[];$('project-select').innerHTML=projects.map(p=>`<option ${p===activeProject?'selected':''}>${ioEsc(p)}</option>`).join('');await loadControllerConfig();await loadFiles();await refreshIoMappings();if(currentWorkspaceKind==='project')showObjectWorkspace('project')}
+async function loadProjects(){let r=await apiFetch('/api/projects'),d=await r.json();projectDirty=false;appState.projectDirty=false;sourceParts={};currentWorkspaceKind='project';selectedTreeNode='project';activeProject=d.activeProject;await loadTreeFolderState();projects=d.projects||[];$('project-select').innerHTML=projects.map(p=>`<option ${p===activeProject?'selected':''}>${ioEsc(p)}</option>`).join('');await loadControllerConfig();await loadFiles();await refreshIoMappings();if(currentWorkspaceKind==='project')showObjectWorkspace('project')}
 async function createProject(){let name=prompt('Имя проекта');if(!name)return;let r=await apiFetch('/api/projects/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})}),d=await r.json();if(!d.ok)return alert(d.error);currentFile=null;await loadProjects()}
 async function selectProject(name){let r=await apiFetch('/api/projects/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})}),d=await r.json();if(!d.ok)return alert(d.error);currentFile=null;await loadProjects();logMsg(d.compileError||`Выбран проект ${name}`,d.compileError?'#ff6b78':'#42d392')}
 async function deleteProject(){if(!confirm(`Удалить проект ${activeProject}?`))return;let r=await apiFetch(`/api/projects?name=${encodeURIComponent(activeProject)}`,{method:'DELETE'}),d=await r.json();if(!d.ok)return alert(d.error);currentFile=null;await loadProjects()}

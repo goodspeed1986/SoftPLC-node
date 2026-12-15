@@ -2,5 +2,6 @@ CONFIGURATION STD_CONF
     RESOURCE STD_RESSOURCE ON PLC
         TASK MainTask(INTERVAL := T#10ms, PRIORITY := 1);
         PROGRAM MainInst WITH MainTask : PRG_Conveyor;
+        PROGRAM Inst_MainTask_Main WITH MainTask : Main;
     END_RESOURCE
 END_CONFIGURATION

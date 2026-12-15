@@ -484,6 +484,35 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 200, { activeProject, projects: listProjects() });
         }
 
+        if (req.method === 'GET' && url.pathname === '/api/project/tree-layout') {
+            const layoutPath = path.join(PROJECTS_DIR, activeProject, 'tree-layout.json');
+            let layout = { folders: {}, assignments: {} };
+            try { if (fs.existsSync(layoutPath)) layout = JSON.parse(fs.readFileSync(layoutPath, 'utf8')); } catch (_) {}
+            return sendJson(res, 200, { ok: true, layout });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/project/tree-layout') {
+            const body = await readJson(req);
+            const allowed = new Set(['prg', 'fb', 'functions', 'gvl', 'tasks', 'plugins']);
+            const folders = {}, assignments = {};
+            for (const [category, names] of Object.entries(body.folders || {})) {
+                if (!allowed.has(category) || !Array.isArray(names)) continue;
+                folders[category] = [...new Set(names.map(x => String(x).trim()).filter(x => x && x.length <= 80 && !/[\\/:*?"<>|]/.test(x)))];
+            }
+            for (const [category, values] of Object.entries(body.assignments || {})) {
+                if (!allowed.has(category) || !values || typeof values !== 'object' || Array.isArray(values)) continue;
+                assignments[category] = {};
+                for (const [itemId, folder] of Object.entries(values)) {
+                    const f = String(folder || '');
+                    if (folders[category]?.includes(f) && itemId.length <= 256) assignments[category][itemId] = f;
+                }
+            }
+            const layout = { folders, assignments };
+            const layoutPath = path.join(PROJECTS_DIR, activeProject, 'tree-layout.json');
+            fs.mkdirSync(path.dirname(layoutPath), { recursive: true });
+            fs.writeFileSync(layoutPath, JSON.stringify(layout, null, 2), 'utf8');
+            return sendJson(res, 200, { ok: true, layout });
+        }
+
         if (req.method === 'GET' && url.pathname === '/api/controller') {
             return sendJson(res, 200, { ok: true, ...readControllerConfig(activeProject) });
         }

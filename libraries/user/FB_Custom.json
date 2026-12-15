@@ -1,0 +1,5 @@
+{
+  "name": "FB_Custom",
+  "source": "FUNCTION_BLOCK FB_Custom\n    VAR_INPUT\n        Enable : BOOL;\n    END_VAR\n    VAR_OUTPUT\n        Active : BOOL;\n    END_VAR\n\n    Active := Enable;\nEND_FUNCTION_BLOCK\n",
+  "updatedAt": "2026-12-15T06:57:26.626Z"
+}

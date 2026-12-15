@@ -240,3 +240,30 @@ body.theme-light .decl-line-numbers,body.theme-light .code-line-numbers{backgrou
 .settings-dialog-wide{width:min(900px,96vw)}.settings-grid{grid-template-columns:repeat(2,minmax(0,1fr));align-content:start}.settings-grid h3{grid-column:1/-1;margin-top:12px;padding-bottom:5px;border-bottom:1px solid var(--line)}.settings-full{grid-column:1/-1}.settings-check{display:flex!important;align-items:center;gap:8px}.settings-check input{width:auto}.toolchain-diagnostics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:8px}.diagnostic-row{display:grid;grid-template-columns:100px 100px minmax(0,1fr);gap:8px;padding:7px;border:1px solid var(--line);border-radius:7px;font-size:10px;align-items:center}.diagnostic-row small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}.diag-ok{color:#159765}.diag-bad{color:#d34b5b}.library-tree-entry{cursor:grab}.library-tree-entry:active{cursor:grabbing}.library-tree-entry:hover{background:var(--blue-soft)}
 @media(max-width:700px){.settings-grid{grid-template-columns:1fr}.settings-grid h3,.settings-full{grid-column:1}.toolchain-diagnostics{grid-template-columns:1fr}}
 </style>
+<style>
+/* Project Explorer: consistent hierarchy, compact spacing and visible nesting. */
+.project-tree{font-size:12px;line-height:1.35;padding-bottom:14px}
+.tree-project-branches{margin-top:7px}
+.tree-category{margin:3px 0}
+.tree-node{min-height:34px;padding:6px 9px;gap:8px;border-radius:8px;transition:background .12s ease,color .12s ease;position:relative}
+.tree-node .tree-caret{width:12px;flex:0 0 12px;font-size:11px;color:var(--muted);transition:transform .12s ease}
+.tree-node .tree-caret.is-expandable{font-weight:700}
+.tree-node .tree-icon{width:17px;flex:0 0 17px;font-size:13px}
+.tree-node .tree-label{font-size:12px;font-weight:550}
+.tree-node .tree-count,.tree-node .tree-hint{font:10px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);margin-left:auto}
+.tree-category>.tree-node{font-weight:700;min-height:36px}
+.tree-root>.tree-node{min-height:38px;font-size:13px}
+.tree-controller>.tree-node{margin-top:4px}
+.tree-children{margin-left:14px;padding-left:9px;border-left:1px solid var(--line);}
+.tree-category-children,.tree-library-branch{margin-top:2px;margin-bottom:5px}
+.tree-folder-node .tree-icon{color:#d5a34e}
+.tree-folder-children{margin-left:15px}
+.tree-empty{padding:7px 12px 7px 34px;font-size:10px;color:var(--muted)}
+.tree-inline-action{display:block;margin:4px 0 7px 28px;padding:5px 8px;border:1px dashed var(--line);border-radius:6px;background:transparent;color:var(--muted);font-size:10px;text-align:left;cursor:pointer}
+.tree-inline-action:hover{border-color:var(--blue);color:var(--blue);background:var(--blue-soft)}
+.library-tree-entry{cursor:grab}
+.library-tree-entry .tree-label{font-weight:500}
+.library-tree-entry:hover{background:var(--blue-soft)}
+.tree-folder-node.active,.tree-category>.tree-node.active{box-shadow:inset 2px 0 var(--blue)}
+@media(max-width:900px){.tree-node{min-height:32px;padding:5px 7px}.tree-node .tree-label{font-size:11px}}
+</style>
