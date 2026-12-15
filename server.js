@@ -14,23 +14,39 @@ const { IoManager } = require('./io-manager');
 const { variableMatchesSubscription } = require('./telemetry-filter');
 const { makeTaskInstanceName, resolveTaskDefinitions, buildTaskResourceConfig } = require('./task-config-utils');
 
+const { getPaths, ensureDirectories } = require('./platform-manager');
+const { StorageManager } = require('./storage-manager');
+const APP_PATHS = getPaths();
+ensureDirectories(APP_PATHS);
+const storage = new StorageManager(APP_PATHS);
+storage.migrateLegacy();
 let PORT = Number(process.env.PORT || 3002);
-let PROJECTS_DIR = path.join(__dirname, 'projects');
-let BUILDS_DIR = path.join(__dirname, 'build');
-let LIBRARIES_DIR = path.join(__dirname, 'libraries');
+let PROJECTS_DIR = APP_PATHS.projects;
+let BUILDS_DIR = APP_PATHS.builds;
+let LIBRARIES_DIR = APP_PATHS.libraries;
 let telemetryTimer = null;
 let backupTimer = null;
 let watchdogTimer = null;
-const PUBLIC_DIR = path.join(__dirname, 'public');
-const SYSTEM_SETTINGS_PATH = path.join(__dirname, 'system-settings.json');
+const PUBLIC_DIR = APP_PATHS.public;
+const SYSTEM_SETTINGS_PATH = APP_PATHS.settingsFile;
 function defaultSystemSettings() {
-    const tc = require('./index').resolveToolchain(__dirname);
-    return { tccPath: tc.tcc, iec2cPath: tc.iec2c, matiecLibPath: tc.matiecLib, theme: 'dark', projectsRoot: path.join(__dirname, 'projects'), libraryRoot: path.join(__dirname, 'libraries'), logLevel: 'info', logFilePath: path.join(__dirname, 'logs', 'softplc.log'), httpPort: Number(process.env.PORT || 3002), telemetryIntervalMs: 250, wsWatchdogMs: 15000, backupEnabled: true, backupIntervalMinutes: 60, backupRetention: 24, backupRoot: path.join(__dirname, 'backups') };
+    const tc = require('./index').resolveToolchain(APP_PATHS.appRoot);
+    return { tccPath: tc.tcc, iec2cPath: tc.iec2c, matiecLibPath: tc.matiecLib, theme: 'dark', projectsRoot: APP_PATHS.projects, libraryRoot: APP_PATHS.libraries, logLevel: 'info', logFilePath: path.join(APP_PATHS.logs, 'softplc.log'), httpPort: Number(process.env.PORT || 3002), telemetryIntervalMs: 250, wsWatchdogMs: 15000, backupEnabled: true, backupIntervalMinutes: 60, backupRetention: 24, backupRoot: APP_PATHS.backups, portableMode: APP_PATHS.portable };
 }
 function readSystemSettings() {
     const defaults = defaultSystemSettings();
-    try { return { ...defaults, ...JSON.parse(fs.readFileSync(SYSTEM_SETTINGS_PATH, 'utf8')) }; }
-    catch (_) { return defaults; }
+    const saved = storage.readJson(SYSTEM_SETTINGS_PATH, {});
+    // Remap legacy in-installation paths to per-user locations after migration.
+    const legacy = {
+        projectsRoot: path.join(APP_PATHS.appRoot, 'projects'),
+        libraryRoot: path.join(APP_PATHS.appRoot, 'libraries'),
+        backupRoot: path.join(APP_PATHS.appRoot, 'backups'),
+        logFilePath: path.join(APP_PATHS.appRoot, 'logs', 'softplc.log')
+    };
+    for (const [key, oldPath] of Object.entries(legacy)) {
+        if (saved[key] && path.resolve(saved[key]) === path.resolve(oldPath)) saved[key] = defaults[key];
+    }
+    return { ...defaults, ...saved };
 }
 function writeSystemSettings(input) {
     const old = readSystemSettings();
@@ -64,7 +80,7 @@ function writeSystemSettings(input) {
     fs.mkdirSync(next.projectsRoot, { recursive: true });
     fs.mkdirSync(next.libraryRoot, { recursive: true });
     fs.mkdirSync(next.backupRoot, { recursive: true });
-    fs.writeFileSync(SYSTEM_SETTINGS_PATH, JSON.stringify(next, null, 2) + '\n', 'utf8');
+    storage.writeJson(SYSTEM_SETTINGS_PATH, next);
     return next;
 }
 
@@ -413,6 +429,7 @@ fs.mkdirSync(PROJECTS_DIR,{recursive:true}); fs.mkdirSync(LIBRARIES_DIR,{recursi
 let activeProject = ensureDefaultProject();
 
 const engine = new SoftPlcEngine({
+    rootDir: APP_PATHS.appRoot,
     workDir: getProjectBuildDir(activeProject),
     retainFile: path.join(PROJECTS_DIR, activeProject, 'plc_retain.ret')
 });
@@ -430,7 +447,7 @@ function applyForcedVarsToBridge() {
 }
 
 const modbus = new ModbusFieldBus(engine, { port: 5020 });
-const pluginHost = new PluginHost({ rootDir: __dirname });
+const pluginHost = new PluginHost({ rootDir: APP_PATHS.appRoot });
 const pluginConfig = pluginHost.loadConfig();
 const ioManager = new IoManager({ engine, pluginHost, channels: pluginConfig.channels, mappings: pluginConfig.mappings });
 let pluginStatus = { state: 'not_started' };
@@ -816,7 +833,7 @@ const server = http.createServer(async (req, res) => {
         }
         if (req.method === 'DELETE' && url.pathname === '/api/library/user') {
             const name = sanitizePouName(url.searchParams.get('name'), 'FB');
-            const file = path.join(__dirname, 'libraries', 'user', name + '.json');
+            const file = path.join(LIBRARIES_DIR, 'user', name + '.json');
             if (fs.existsSync(file)) fs.unlinkSync(file);
             return sendJson(res, 200, { ok: true });
         }
@@ -1042,7 +1059,7 @@ function applySystemIntervals(settings = readSystemSettings()) {
             if (!fs.existsSync(projectDir)) return;
             zip.addLocalFolder(projectDir, activeProject);
             const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-            const target = path.join(settings.backupRoot || path.join(__dirname,'backups'), `${activeProject}-${stamp}.zip`);
+            const target = path.join(settings.backupRoot || APP_PATHS.backups, `${activeProject}-${stamp}.zip`);
             fs.mkdirSync(path.dirname(target), {recursive:true}); zip.writeZip(target);
             const files = fs.readdirSync(settings.backupRoot).filter(x => x.startsWith(activeProject+'-') && x.endsWith('.zip')).sort().reverse();
             for (const old of files.slice(Number(settings.backupRetention)||24)) fs.unlinkSync(path.join(settings.backupRoot, old));

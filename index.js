@@ -36,48 +36,23 @@ function resolveToolchain(rootDir) {
     const isWin = process.platform === 'win32';
     const iecName = isWin ? 'iec2c.exe' : 'iec2c';
     const tccName = isWin ? 'tcc.exe' : 'tcc';
-
+    const toolchainRoot = process.env.SOFTPLC_TOOLCHAIN_DIR || path.join(rootDir, 'toolchain');
     const candidates = [
-        {
-            iec2c: path.join(rootDir, 'bin', platform, iecName),
-            tcc: path.join(rootDir, 'bin', platform, tccName),
-            tccRuntime: path.join(rootDir, 'bin', platform, 'tcc_runtime'),
-            matiecLib: path.join(rootDir, 'bin', 'matiec', 'lib'),
-        },
-        {
-            iec2c: path.join(rootDir, 'bin', platform, iecName),
-            tcc: path.join(rootDir, 'bin', platform, tccName),
-            tccRuntime: path.join(rootDir, 'bin', platform, 'tcc_runtime'),
-            matiecLib: path.join(rootDir, 'matiec', 'lib'),
-        },
-        {
-            iec2c: path.join(rootDir, 'bin', iecName),
-            tcc: path.join(rootDir, 'bin', tccName),
-            tccRuntime: path.join(rootDir, 'bin', 'tcc_runtime'),
-            matiecLib: path.join(rootDir, 'matiec', 'lib'),
-        },
-        {
-            iec2c: path.join(rootDir, 'bin', iecName),
-            tcc: path.join(rootDir, 'bin', tccName),
-            tccRuntime: path.join(rootDir, 'bin', 'tcc_runtime'),
-            matiecLib: path.join(rootDir, 'bin', 'matiec', 'lib'),
-        },
-    ];
-
+        { base: path.join(toolchainRoot, platform), lib: path.join(toolchainRoot, 'matiec', 'lib') },
+        { base: path.join(rootDir, 'bin', platform), lib: path.join(rootDir, 'bin', 'matiec', 'lib') },
+        { base: path.join(rootDir, 'bin', platform), lib: path.join(rootDir, 'matiec', 'lib') },
+        { base: path.join(rootDir, 'bin'), lib: path.join(rootDir, 'matiec', 'lib') },
+        { base: path.join(rootDir, 'bin'), lib: path.join(rootDir, 'bin', 'matiec', 'lib') },
+    ].map(c => ({
+        iec2c: path.join(c.base, iecName), tcc: path.join(c.base, tccName),
+        tccRuntime: path.join(c.base, 'tcc_runtime'), matiecLib: c.lib
+    }));
     for (const c of candidates) {
         if (fs.existsSync(c.iec2c) && fs.existsSync(c.tcc) && fs.existsSync(c.matiecLib)) {
             return { ...c, platform, found: true };
         }
     }
-
-    return {
-        iec2c: candidates[0].iec2c,
-        tcc: candidates[0].tcc,
-        tccRuntime: candidates[0].tccRuntime,
-        matiecLib: candidates[0].matiecLib,
-        platform,
-        found: false,
-    };
+    return { ...candidates[0], platform, found: false };
 }
 
 class SoftPlcEngine {

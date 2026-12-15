@@ -9,10 +9,28 @@
     "build:toolchain:linux-x64": "bash scripts/build_toolchain.sh linux-x64",
     "build:toolchain:docker": "docker build -t softplc-builder -f scripts/Dockerfile scripts && docker run --rm -v \"$(pwd)/bin:/out\" softplc-builder",
     "test": "node --test test/*.test.js",
-    "test:plugins": "node --test test/plugin-integration.test.js"
+    "test:plugins": "node --test test/plugin-integration.test.js",
+    "package:runtime": "node scripts/package-runtime.js",
+    "start:standalone": "node launcher.js",
+    "build:toolchain:ci": "bash scripts/build-toolchain-ci.sh",
+    "validate:package": "node scripts/validate-release-package.js"
   },
-  "engines": { "node": ">=18" },
-  "dependencies": { "adm-zip": "^0.5.16", "koffi": "^2.9.0", "ws": "^8.18.0" },
-  "keywords": ["plc", "softplc", "iec61131", "modbus", "industrial", "online-change", "io-mapping"],
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16",
+    "koffi": "^2.9.0",
+    "ws": "^8.18.0"
+  },
+  "keywords": [
+    "plc",
+    "softplc",
+    "iec61131",
+    "modbus",
+    "industrial",
+    "online-change",
+    "io-mapping"
+  ],
   "license": "MIT"
 }

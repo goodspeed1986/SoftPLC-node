@@ -7,3 +7,4 @@
 [2026-12-15T06:51:43.240Z] [INFO] [Web-IDE v1.7 IEC Multi-Lang (ST/SFC/FBD/IL/LD)] Открыто: http://localhost:3002
 [2026-12-15T06:51:48.030Z] [WARN] [I/O Mapping] channel=1 variable=IN_ModbusHolding0: IEC variable 'IN_ModbusHolding0' not found
 [2026-12-15T06:59:22.267Z] [WARN] [I/O Mapping] channel=1 variable=IN_ModbusHolding0: IEC variable 'IN_ModbusHolding0' not found
+[2026-12-15T07:56:58.595Z] [INFO] [SoftPLC] SIGINT: shutting down services...

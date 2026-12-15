@@ -395,3 +395,72 @@ The archive is a replacement bundle for the available frontend/backend source fi
 - Расширены System Settings: каталоги проектов/библиотек, логирование, HTTP/WebSocket порт, период телеметрии, WebSocket watchdog, автоматические резервные копии и диагностика toolchain.
 - Standard FB / Standard Functions доступны как draggable элементы непосредственно в дереве Library.
 - Вставка FB создаёт объявление экземпляра в declarations и вызов в ST по позиции курсора; вставка функции создаёт переменную результата и вызов.
+
+## Автономная установка и каталоги данных
+
+SoftPLC готовится к распространению как standalone runtime package. Для каждой целевой ОС/архитектуры поставляется отдельный пакет с совместимыми Node.js, Koffi, MatIEC (`iec2c`) и TinyCC (`tcc`). Node.js и npm на целевом компьютере не требуются после упаковки.
+
+### Поддерживаемые целевые платформы
+
+- Windows x64 (`win32-x64`)
+- macOS ARM64 (`macos-arm64`, Apple Silicon)
+- Linux x64 (`linux-x64`)
+- Linux ARM64 (`linux-arm64`)
+- Linux ARMv7 hard-float (`linux-arm`)
+
+### Каталоги приложения и пользовательских данных
+
+Platform Manager определяет ОС/архитектуру и вычисляет пути. Storage Manager создаёт каталоги и переносит данные из старой раскладки проекта без перезаписи существующих файлов.
+
+| Данные | Windows | macOS | Linux |
+|---|---|---|---|
+| Настройки | `%LOCALAPPDATA%\\SoftPLC\\config` | `~/Library/Application Support/SoftPLC/config` | `~/.config/softplc` |
+| Проекты | `~/Documents/SoftPLC/Projects` | `~/Documents/SoftPLC/Projects` | `~/Documents/SoftPLC/Projects` |
+| Библиотеки пользователя | `~/Documents/SoftPLC/Libraries` | `~/Documents/SoftPLC/Libraries` | `~/Documents/SoftPLC/Libraries` |
+| Логи | `%LOCALAPPDATA%\\SoftPLC\\state\\logs` | `~/Library/Logs/SoftPLC` | `~/.local/state/softplc/logs` |
+| Кэш/сборки | `%LOCALAPPDATA%\\SoftPLC\\cache` | `~/Library/Caches/SoftPLC` | `~/.cache/softplc` |
+| Резервные копии | `%LOCALAPPDATA%\\SoftPLC\\Backups` | `~/Library/Application Support/SoftPLC/Backups` | `~/.local/share/softplc/Backups` |
+
+### Portable mode
+
+Для portable-режима положите пустой файл `portable.flag` рядом с приложением. Настройки, проекты, библиотеки, логи, кэш и резервные копии будут размещаться в `portable-data/` рядом с приложением. Portable-каталог должен быть доступен для записи.
+
+Также доступны переменные окружения `SOFTPLC_APP_ROOT`, `SOFTPLC_PROJECTS_DIR`, `SOFTPLC_LIBRARIES_DIR`, `SOFTPLC_TOOLCHAIN_DIR`, `SOFTPLC_NODE_BINARY`, `SOFTPLC_HOST` и `SOFTPLC_NO_BROWSER=1`.
+
+### Запуск из исходного дерева
+
+```bash
+npm install
+npm start
+# или автономный launcher с открытием браузера:
+npm run start:standalone
+```
+
+### Сборка standalone-папки
+
+```bash
+# NODE_BINARY должен указывать на Node.js executable целевой платформы.
+NODE_BINARY=/path/to/target/node npm run package:runtime -- linux-x64
+```
+
+Перед упаковкой должны быть подготовлены `node_modules` (включая Koffi, собранный для целевой платформы) и `toolchain/<platform>/` с `iec2c`, `tcc`, `tcc_runtime/`, а также `toolchain/matiec/lib/`. Скрипт собирает standalone-папку `dist/SoftPLC-<platform>`; он не выполняет кросс-компиляцию нативных зависимостей автоматически.
+
+**Важно:** на данном этапе реализованы Platform Manager, Storage Manager, миграция старых каталогов, portable layout и launcher. Готовые подписанные установщики Windows/macOS, AppImage и проверенные multi-architecture релизы ещё не сформированы. Для production-релиза нужны отдельные CI jobs на целевых runner'ах, сборка/проверка Koffi и toolchain, подпись macOS/Windows и интеграционные тесты на каждой платформе.
+
+## Standalone releases via GitHub Actions
+
+Standalone packages are built on GitHub Actions; a developer can work locally on macOS and trigger a release build from GitHub without cross-compiling native Node.js modules on the development machine.
+
+1. Push the source changes to GitHub.
+2. Open **Actions → Build SoftPLC Standalone → Run workflow**.
+3. Select `all` to build every supported target, or select one target for an artifact-only build.
+4. Optionally enter a version (for example `1.8.0`) and enable **Publish artifacts as a GitHub Release**. Publishing is enabled for the complete `all` matrix so a release is not accidentally incomplete.
+5. Download platform archives from the workflow run or the GitHub Release.
+
+Targets: `win32-x64`, `macos-arm64`, `linux-x64`, `linux-arm64`, and `linux-arm` (ARMv7, built under QEMU). The workflow installs Node dependencies on the target runner, builds MatIEC and TinyCC for that target, packages the matching Node.js executable and validates the package layout and Koffi native module.
+
+### Packaging decision: no `pkg`, no SEA for the first production package
+
+SoftPLC is not a simple Node.js command-line program. It loads the native `koffi` addon, launches external MatIEC/TinyCC executables, writes generated C and shared libraries, loads generated `.so`/`.dll` files, and serves editable frontend assets. Therefore the production package is a **self-contained application directory**: a matching Node.js executable plus runtime JavaScript, `node_modules`, `public`, and the target-native toolchain. It does not require Node.js/npm to be installed on the user's computer.
+
+The legacy `vercel/pkg` project is archived and deprecated. Node.js SEA is a viable option for a future small launcher, but it embeds a JavaScript entry point rather than removing the need for external writable native assets; native addons cannot be loaded directly from the SEA read-only VFS and must be extracted to a real filesystem path. Keeping the runtime and native toolchain as explicit files is simpler and more reliable for SoftPLC's compile/load lifecycle.
