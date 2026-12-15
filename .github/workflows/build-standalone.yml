@@ -1,0 +1,206 @@
+name: Build SoftPLC Standalone
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Target platform (or all)
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - win32-x64
+          - macos-arm64
+          - linux-x64
+          - linux-arm64
+          - linux-arm
+      version:
+        description: Release version (for example 1.8.0). Leave empty for artifact-only build.
+        required: false
+        type: string
+      matiec_release_tag:
+        description: MatIEC release tag (empty = latest release)
+        required: false
+        type: string
+      matiec_asset_url:
+        description: Optional exact MatIEC release asset URL (overrides automatic asset selection)
+        required: false
+        type: string
+      publish_release:
+        description: Publish artifacts as a GitHub Release
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  NODE_VERSION: '22.16.0'
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: win32-x64
+            runner: windows-2022
+            shell: msys2
+          - target: macos-arm64
+            runner: macos-15
+            shell: bash
+          - target: linux-x64
+            runner: ubuntu-24.04
+            shell: bash
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            shell: bash
+    if: ${{ inputs.target == 'all' || inputs.target == matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: ${{ matrix.shell }} {0}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+
+      - name: Install Windows build tools
+        if: matrix.target == 'win32-x64'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          path-type: inherit
+          install: >-
+            git
+            make
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gcc-c++
+
+      - name: Install Linux build tools
+        if: startsWith(matrix.target, 'linux-')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git
+
+      - name: Install macOS build tools
+        if: matrix.target == 'macos-arm64'
+        run: |
+          brew install make
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Show selected build target
+        run: |
+          echo "Requested target: ${{ inputs.target }}"
+          echo "Building target: ${{ matrix.target }}"
+          echo "Runner: ${{ matrix.runner }}"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Set package version
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.version != '' }}
+        run: npm version "${{ inputs.version }}" --no-git-tag-version
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build target Toolchain
+        env:
+          MATIEC_REPOSITORY: Autonomy-Logic/matiec
+          MATIEC_RELEASE_TAG: ${{ inputs.matiec_release_tag }}
+          MATIEC_ASSET_URL: ${{ inputs.matiec_asset_url }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash scripts/build_toolchain.sh "${{ matrix.target }}"
+
+      - name: Package standalone runtime
+        run: |
+          node -p "process.execPath" > node-binary-path.txt
+          export NODE_BINARY="$(cat node-binary-path.txt)"
+          node scripts/package-runtime.js "${{ matrix.target }}"
+          node scripts/validate-release-package.js "${{ matrix.target }}"
+
+      - name: Create archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = "dist/SoftPLC-${{ matrix.target }}"
+          Compress-Archive -Path "$dir/*" -DestinationPath "dist/SoftPLC-${{ matrix.target }}.zip" -Force
+
+      - name: Create archive (Unix)
+        if: runner.os != 'Windows'
+        run: tar -C dist -czf "dist/SoftPLC-${{ matrix.target }}.tar.gz" "SoftPLC-${{ matrix.target }}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoftPLC-${{ matrix.target }}
+          path: dist/SoftPLC-${{ matrix.target }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+          if-no-files-found: error
+          retention-days: 30
+
+  build-linux-armv7:
+    name: Build linux-armv7 (QEMU)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'linux-arm' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build inside ARMv7 container
+        uses: uraimo/run-on-arch-action@v2
+        with:
+          arch: armv7
+          distro: bookworm
+          githubToken: ${{ github.token }}
+          install: |
+            apt-get update
+            apt-get install -y build-essential git curl xz-utils python3
+          run: |
+            set -eux
+            NODE_VERSION="${{ env.NODE_VERSION }}"
+            curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-armv7l.tar.xz"
+            tar -xJf "node-v${NODE_VERSION}-linux-armv7l.tar.xz"
+            export PATH="$PWD/node-v${NODE_VERSION}-linux-armv7l/bin:$PATH"
+            npm ci
+            if [ -n "${{ inputs.version }}" ]; then npm version "${{ inputs.version }}" --no-git-tag-version; fi
+            npm test
+            MATIEC_REPOSITORY=Autonomy-Logic/matiec MATIEC_RELEASE_TAG='${{ inputs.matiec_release_tag }}' MATIEC_ASSET_URL='${{ inputs.matiec_asset_url }}' GITHUB_TOKEN='${{ github.token }}' bash scripts/build_toolchain.sh linux-arm
+            export NODE_BINARY="$(command -v node)"
+            node scripts/package-runtime.js linux-arm
+            node scripts/validate-release-package.js linux-arm
+            tar -C dist -czf "dist/SoftPLC-linux-arm.tar.gz" SoftPLC-linux-arm
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoftPLC-linux-arm
+          path: dist/SoftPLC-linux-arm.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish GitHub Release
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release == true && inputs.version != '' && inputs.target == 'all' }}
+    needs: [build, build-linux-armv7]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.version }}
+          name: SoftPLC v${{ inputs.version }}
+          generate_release_notes: true
+          files: release-assets/*

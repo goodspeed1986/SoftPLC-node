@@ -41,7 +41,11 @@ function assetScore(name, targetKey) {
 function walk(dir, predicate, found = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) walk(full, predicate, found);
+    let isDirectory = entry.isDirectory();
+    if (!isDirectory && entry.isSymbolicLink()) {
+      try { isDirectory = fs.statSync(full).isDirectory(); } catch { /* broken symlink */ }
+    }
+    if (isDirectory) walk(full, predicate, found);
     else if (predicate(full, entry.name)) found.push(full);
   }
   return found;
@@ -98,20 +102,61 @@ async function main() {
     .find(dir => fs.existsSync(path.join(dir, 'iec_std_lib.h')) || fs.existsSync(path.join(dir, 'ieclib.h')) || fs.existsSync(path.join(dir, 'C', 'iec_std_lib.h')));
   if (!compiler) fail(`Release asset does not contain ${exeName}.`);
 
-  // Releases may contain only the platform executable. In that case obtain
-  // the matching source tag solely for the portable MatIEC standard headers.
+  // Releases may contain only the platform executable. Obtain the matching
+  // source tag for standard headers; try codeload first, then GitHub archive.
+  // Some source archives expose lib through a symlink, so walk() follows those.
+  function locateLibrary(rootDir) {
+    const headerNames = new Set(['iec_std_lib.h', 'ieclib.h']);
+    const header = walk(rootDir, (_full, name) => headerNames.has(name))[0];
+    if (header) {
+      let dir = path.dirname(header);
+      // Standard layout is <repo>/lib/C/iec_std_lib.h; return <repo>/lib.
+      while (dir !== rootDir && path.basename(dir) !== 'lib') dir = path.dirname(dir);
+      if (path.basename(dir) === 'lib') return dir;
+      // Some packaged releases put the C headers directly in the library root.
+      return path.dirname(header);
+    }
+    // Older/forked releases may omit iec_std_lib.h but retain the canonical
+    // C runtime headers. Require a recognizable pair to avoid selecting an
+    // unrelated directory also named "lib".
+    const accessor = walk(rootDir, (_full, name) => name === 'accessor.h')[0];
+    const types = walk(rootDir, (_full, name) => name === 'iec_types.h')[0];
+    if (accessor && types && path.dirname(accessor) === path.dirname(types)) {
+      let dir = path.dirname(accessor);
+      while (dir !== rootDir && path.basename(dir) !== 'lib') dir = path.dirname(dir);
+      return path.basename(dir) === 'lib' ? dir : path.dirname(accessor);
+    }
+    return null;
+  }
+  libDir = locateLibrary(extractDir);
+
   if (!libDir && release?.tag_name) {
-    const sourceUrl = `https://codeload.github.com/${repo}/tar.gz/refs/tags/${encodeURIComponent(release.tag_name)}`;
-    console.log(`MatIEC headers not present in binary asset; downloading source tag ${release.tag_name}.`);
-    const sourceResponse = await fetch(sourceUrl, { headers: { 'User-Agent': 'SoftPLC-build' } });
-    if (sourceResponse.ok) {
-      const sourceArchive = path.join(work, 'matiec-source.tar.gz');
-      fs.writeFileSync(sourceArchive, Buffer.from(await sourceResponse.arrayBuffer()));
-      const sourceDir = path.join(work, 'source');
-      fs.mkdirSync(sourceDir, { recursive: true });
-      const extracted = spawnSync('tar', ['-xzf', sourceArchive, '-C', sourceDir], { stdio: 'inherit' });
-      if (extracted.status === 0) libDir = walk(sourceDir, (full, name) => name === 'lib' && fs.statSync(full).isDirectory())
-        .find(dir => fs.existsSync(path.join(dir, 'iec_std_lib.h')) || fs.existsSync(path.join(dir, 'ieclib.h')) || fs.existsSync(path.join(dir, 'C', 'iec_std_lib.h')));
+    const sourceDir = path.join(work, 'source');
+    fs.mkdirSync(sourceDir, { recursive: true });
+    const sourceUrls = [
+      `https://codeload.github.com/${repo}/tar.gz/refs/tags/${encodeURIComponent(release.tag_name)}`,
+      `https://github.com/${repo}/archive/refs/tags/${encodeURIComponent(release.tag_name)}.tar.gz`
+    ];
+    for (const sourceUrl of sourceUrls) {
+      console.log(`MatIEC headers not present in binary asset; trying source archive: ${sourceUrl}`);
+      try {
+        const sourceResponse = await fetch(sourceUrl, { headers: { 'User-Agent': 'SoftPLC-build' } });
+        if (!sourceResponse.ok) {
+          console.warn(`[MatIEC release] Source archive returned HTTP ${sourceResponse.status}.`);
+          continue;
+        }
+        const sourceArchive = path.join(work, `matiec-source-${sourceUrls.indexOf(sourceUrl)}.tar.gz`);
+        fs.writeFileSync(sourceArchive, Buffer.from(await sourceResponse.arrayBuffer()));
+        const extracted = spawnSync('tar', ['-xzf', sourceArchive, '-C', sourceDir], { stdio: 'inherit' });
+        if (extracted.status !== 0) {
+          console.warn(`[MatIEC release] Could not extract source archive (status ${extracted.status}).`);
+          continue;
+        }
+        libDir = locateLibrary(sourceDir);
+        if (libDir) break;
+      } catch (error) {
+        console.warn(`[MatIEC release] Source archive attempt failed: ${error.message}`);
+      }
     }
   }
   if (!libDir) fail('Could not obtain MatIEC lib/ headers from release asset or matching source tag.');

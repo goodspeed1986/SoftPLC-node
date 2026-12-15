@@ -18,7 +18,24 @@ esac
 mkdir -p "${WORK}" "${PREFIX}" "${OUT}" "${ROOT}/licenses"
 
 # Pull prebuilt iec2c + MatIEC standard library from Autonomy-Logic releases.
-node "${ROOT}/scripts/fetch-matiec-release.js" "${TARGET}"
+# MSYS2's default PATH can hide the Windows Node installation supplied by setup-node.
+NODE_CMD="${NODE_BINARY:-}"
+if [[ -z "${NODE_CMD}" ]]; then
+  NODE_CMD="$(command -v node 2>/dev/null || command -v node.exe 2>/dev/null || true)"
+fi
+if [[ -z "${NODE_CMD}" ]] && command -v where.exe >/dev/null 2>&1; then
+  NODE_WIN="$(where.exe node.exe 2>/dev/null | head -n 1 | tr -d '\r')"
+  if [[ -n "${NODE_WIN}" ]] && command -v cygpath >/dev/null 2>&1; then
+    NODE_CMD="$(cygpath -u "${NODE_WIN}")"
+  else
+    NODE_CMD="${NODE_WIN}"
+  fi
+fi
+if [[ -z "${NODE_CMD}" ]]; then
+  echo "Node.js executable not found. Ensure actions/setup-node ran and its PATH is inherited by MSYS2." >&2
+  exit 127
+fi
+"${NODE_CMD}" "${ROOT}/scripts/fetch-matiec-release.js" "${TARGET}"
 
 # Build TinyCC natively on the matching GitHub runner (including ARMv7 QEMU).
 if [[ ! -d "${WORK}/tinycc-src/.git" ]]; then
