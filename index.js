@@ -26,9 +26,9 @@ function detectPlatformKey() {
 
 /**
  * Ищет бинарники iec2c / tcc в раскладке тулчейна:
- *   bin/<platform>/iec2c[.exe]
- *   bin/<platform>/tcc[.exe]
- *   bin/matiec/lib  или  matiec/lib
+ *   toolchain/<platform>/iec2c[.exe]
+ *   toolchain/<platform>/tcc[.exe]
+ *   toolchain/matiec/lib
  * Также поддерживает плоскую раскладку bin/iec2c + bin/tcc (legacy).
  */
 function resolveToolchain(rootDir) {
@@ -70,7 +70,7 @@ class SoftPlcEngine {
         if (!tc.found) {
             console.warn(
                 `[SoftPLC] Тулчейн не найден для платформы ${tc.platform}.\n` +
-                `  Ожидается: bin/${tc.platform}/iec2c, bin/${tc.platform}/tcc, bin/matiec/lib\n` +
+                `  Ожидается: toolchain/${tc.platform}/iec2c, toolchain/${tc.platform}/tcc, toolchain/matiec/lib\n` +
                 `  Соберите:  cd scripts && ./build_toolchain.sh ${tc.platform}`
             );
         } else {

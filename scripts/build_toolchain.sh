@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build target-specific TinyCC and obtain the matching prebuilt MatIEC release.
+# MatIEC is intentionally NOT compiled from source in this workflow.
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TARGET="${1:?Usage: scripts/build_toolchain.sh <platform-key>}"
+WORK="${ROOT}/.toolchain-build/${TARGET}"
+PREFIX="${WORK}/tinycc-install"
+OUT="${ROOT}/toolchain/${TARGET}"
+JOBS="${BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}"
+
+case "${TARGET}" in
+  win32-x64|macos-arm64|linux-x64|linux-arm64|linux-arm) ;;
+  *) echo "Unsupported target: ${TARGET}" >&2; exit 2 ;;
+esac
+
+mkdir -p "${WORK}" "${PREFIX}" "${OUT}" "${ROOT}/licenses"
+
+# Pull prebuilt iec2c + MatIEC standard library from Autonomy-Logic releases.
+node "${ROOT}/scripts/fetch-matiec-release.js" "${TARGET}"
+
+# Build TinyCC natively on the matching GitHub runner (including ARMv7 QEMU).
+if [[ ! -d "${WORK}/tinycc-src/.git" ]]; then
+  git clone --depth 1 https://github.com/TinyCC/tinycc.git "${WORK}/tinycc-src"
+fi
+(
+  cd "${WORK}/tinycc-src"
+  ./configure --prefix="${PREFIX}"
+  make -j"${JOBS}"
+  make install
+)
+
+if [[ "${TARGET}" == win32-* ]]; then
+  TCC="${PREFIX}/bin/tcc.exe"
+  [[ -f "${TCC}" ]] || TCC="${WORK}/tinycc-src/tcc.exe"
+  [[ -f "${TCC}" ]] || { echo "TinyCC build did not produce tcc.exe" >&2; exit 1; }
+  cp "${TCC}" "${OUT}/tcc.exe"
+else
+  TCC="${PREFIX}/bin/tcc"
+  [[ -f "${TCC}" ]] || TCC="${WORK}/tinycc-src/tcc"
+  [[ -f "${TCC}" ]] || { echo "TinyCC build did not produce tcc" >&2; exit 1; }
+  cp "${TCC}" "${OUT}/tcc"
+  chmod +x "${OUT}/tcc" "${OUT}/iec2c"
+fi
+
+if [[ -f "${WORK}/tinycc-src/COPYING" ]]; then
+  cp "${WORK}/tinycc-src/COPYING" "${ROOT}/licenses/TINYCC-COPYING"
+fi
+mkdir -p "${OUT}/tcc_runtime/include"
+if [[ -d "${PREFIX}/include" ]]; then cp -R "${PREFIX}/include/." "${OUT}/tcc_runtime/include/"; fi
+if [[ -d "${PREFIX}/lib/tcc" ]]; then
+  mkdir -p "${OUT}/tcc_runtime/lib"
+  cp -R "${PREFIX}/lib/tcc/." "${OUT}/tcc_runtime/lib/"
+fi
+
+# Fail early if the compiler binary from the release is not executable/usable.
+if [[ "${TARGET}" == win32-* ]]; then
+  test -s "${OUT}/iec2c.exe"
+else
+  test -x "${OUT}/iec2c"
+fi
+
+echo "Toolchain ready for ${TARGET}: prebuilt MatIEC + native TinyCC"

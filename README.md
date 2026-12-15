@@ -24,45 +24,20 @@ cd SoftPLC
 npm install
 ```
 
-### 2. Сборка тулчейна (iec2c + tcc)
+### 2. Подготовка тулчейна (iec2c + tcc)
 
-Нужны бинарники MatIEC и TinyCC. Три варианта:
+MatIEC (`iec2c` и стандартная библиотека `lib/`) загружается из готовых релизов [Autonomy-Logic/matiec](https://github.com/Autonomy-Logic/matiec/releases). TinyCC собирается под текущую платформу. Для локальной сборки требуется Node.js, npm-зависимости и системный C toolchain.
 
-**A. Docker (рекомендуется — все платформы):**
 ```bash
-npm run build:toolchain:docker
-# или вручную:
-docker build -t softplc-builder -f scripts/Dockerfile scripts
-mkdir -p bin
-docker run --rm -v "$(pwd)/bin:/out" softplc-builder
+npm ci
+npm run build:toolchain:linux-x64  # Linux x64
+# либо для текущей платформы:
+bash scripts/build_toolchain.sh <platform-key>
 ```
 
-**B. Нативно на Linux (только текущая платформа):**
-```bash
-sudo apt update && sudo apt install -y build-essential git autoconf automake flex bison
-# для кросс-сборки ARM/Windows дополнительно:
-#   gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
-#   gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf mingw-w64
-npm run build:toolchain:linux-x64   # или: bash scripts/build_toolchain.sh
-```
+Поддерживаемые ключи: `win32-x64`, `macos-arm64`, `linux-x64`, `linux-arm64`, `linux-arm`. Для релиза под другие платформы используйте GitHub Actions: сборка выполняется на runner целевой архитектуры. Переменная `MATIEC_RELEASE_TAG` позволяет зафиксировать версию MatIEC; по умолчанию используется latest release.
 
-**C. Windows (PowerShell + MSYS2):**
-```powershell
-.\scripts\build_toolchain.ps1
-```
-
-Итоговая структура:
-```
-bin/
-├── matiec/lib/          # заголовки МЭК
-├── linux-x64/
-│   ├── iec2c
-│   ├── tcc
-│   └── tcc_runtime/
-├── linux-arm64/ ...
-├── linux-arm/ ...
-└── win32-x64/ ...
-```
+Результат сохраняется в `toolchain/<platform-key>/` и `toolchain/matiec/lib/`.
 
 ### 3. Запуск
 
@@ -77,27 +52,19 @@ npm start
 
 ## GitHub Actions / Releases
 
-Workflow [`.github/workflows/build-toolchain.yml`](.github/workflows/build-toolchain.yml) builds **iec2c** + **tcc** for:
+Workflow [`.github/workflows/build-standalone.yml`](.github/workflows/build-standalone.yml) собирает standalone-пакеты SoftPLC по ручному запуску (`workflow_dispatch`). MatIEC не компилируется: workflow загружает готовый `iec2c` из релизов [Autonomy-Logic/matiec](https://github.com/Autonomy-Logic/matiec/releases). Если в бинарном архиве нет `lib/`, загружается исходный архив того же release tag только ради стандартных заголовков. TinyCC собирается на runner целевой платформы.
 
-| Artifact | Runner |
-|----------|--------|
-| `softplc-toolchain-linux-x64.zip` | `ubuntu-24.04` |
-| `softplc-toolchain-linux-arm64.zip` | `ubuntu-24.04-arm` |
-| `softplc-toolchain-linux-arm.zip` | cross from `ubuntu-24.04` |
-| `softplc-toolchain-macos-arm64.zip` | `macos-14` |
-| `softplc-toolchain-win32-x64.zip` | `windows-2022` + MSYS2 |
-| `softplc-toolchain-all.zip` | combined |
+| SoftPLC package | GitHub runner |
+|---|---|
+| `SoftPLC-win32-x64.zip` | `windows-2022` + MSYS2 UCRT64 |
+| `SoftPLC-macos-arm64.tar.gz` | `macos-14` |
+| `SoftPLC-linux-x64.tar.gz` | `ubuntu-24.04` |
+| `SoftPLC-linux-arm64.tar.gz` | `ubuntu-24.04-arm` |
+| `SoftPLC-linux-arm.tar.gz` (ARMv7) | `ubuntu-24.04` + QEMU |
 
-**Caching:** MatIEC and TinyCC git sources are cached (`actions/cache`) across runs (`CACHE_VERSION` in the workflow).
+Запуск: **Actions → Build SoftPLC Standalone → Run workflow**. Можно выбрать одну платформу или `all`, задать версию SoftPLC, зафиксировать `matiec_release_tag` или указать точный `matiec_asset_url`, если автоматический выбор релизного asset не подходит. Публикация GitHub Release выполняется при выборе всех платформ и включении `publish_release`.
 
-**Release:**
-```bash
-git tag v1.7.1
-git push origin v1.7.1
-```
-Or **Actions → Build Toolchain → Run workflow** and set `release_tag` (e.g. `v1.7.1`).
-
-Download the matching zip from the [Releases](../../releases) page and extract into the project root so that `bin/<platform>/` and `bin/matiec/lib/` appear.
+Локальный скрипт подготовки тулчейна находится в `scripts/build_toolchain.sh`. Он скачивает MatIEC release и собирает TinyCC для текущей платформы.
 
 ## Online Change (правка без остановки)
 
@@ -457,7 +424,7 @@ Standalone packages are built on GitHub Actions; a developer can work locally on
 4. Optionally enter a version (for example `1.8.0`) and enable **Publish artifacts as a GitHub Release**. Publishing is enabled for the complete `all` matrix so a release is not accidentally incomplete.
 5. Download platform archives from the workflow run or the GitHub Release.
 
-Targets: `win32-x64`, `macos-arm64`, `linux-x64`, `linux-arm64`, and `linux-arm` (ARMv7, built under QEMU). The workflow installs Node dependencies on the target runner, builds MatIEC and TinyCC for that target, packages the matching Node.js executable and validates the package layout and Koffi native module.
+Targets: `win32-x64`, `macos-arm64`, `linux-x64`, `linux-arm64`, and `linux-arm` (ARMv7, built under QEMU). The workflow installs Node dependencies on the target runner, downloads the matching prebuilt MatIEC release from `Autonomy-Logic/matiec`, builds TinyCC for that target, packages the matching Node.js executable and validates the package layout and Koffi native module.
 
 ### Packaging decision: no `pkg`, no SEA for the first production package
 
