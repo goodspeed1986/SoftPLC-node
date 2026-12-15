@@ -20,7 +20,11 @@ on:
         required: false
         type: string
       matiec_release_tag:
-        description: MatIEC release tag (empty = latest release)
+        description: MatIEC binary release tag for non-ARMv7 targets (empty = latest release)
+        required: false
+        type: string
+      matiec_source_ref:
+        description: MatIEC Git branch/tag for Linux ARMv7 source build (empty = default branch)
         required: false
         type: string
       matiec_asset_url:
@@ -86,8 +90,7 @@ jobs:
         if: startsWith(matrix.target, 'linux-') && (inputs.target == 'all' || inputs.target == matrix.target)
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential git curl xz-utils \
-            autoconf automake flex bison pkg-config \
+          sudo apt-get install -y build-essential git curl xz-utils autoconf automake libtool flex bison file \
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
             gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf binutils-arm-linux-gnueabihf
 
@@ -128,9 +131,8 @@ jobs:
         env:
           MATIEC_REPOSITORY: Autonomy-Logic/matiec
           MATIEC_RELEASE_TAG: ${{ inputs.matiec_release_tag }}
+          MATIEC_SOURCE_REF: ${{ inputs.matiec_source_ref }}
           MATIEC_ASSET_URL: ${{ inputs.matiec_asset_url }}
-          MATIEC_SOURCE_REPOSITORY: Autonomy-Logic/matiec
-          MATIEC_SOURCE_REF: ${{ inputs.matiec_release_tag }}
           GITHUB_TOKEN: ${{ github.token }}
         run: bash scripts/build_toolchain.sh "${{ matrix.target }}"
 
