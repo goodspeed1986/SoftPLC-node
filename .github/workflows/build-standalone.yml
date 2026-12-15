@@ -87,6 +87,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential git curl xz-utils \
+            autoconf automake flex bison pkg-config \
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
             gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf binutils-arm-linux-gnueabihf
 
@@ -128,6 +129,8 @@ jobs:
           MATIEC_REPOSITORY: Autonomy-Logic/matiec
           MATIEC_RELEASE_TAG: ${{ inputs.matiec_release_tag }}
           MATIEC_ASSET_URL: ${{ inputs.matiec_asset_url }}
+          MATIEC_SOURCE_REPOSITORY: Autonomy-Logic/matiec
+          MATIEC_SOURCE_REF: ${{ inputs.matiec_release_tag }}
           GITHUB_TOKEN: ${{ github.token }}
         run: bash scripts/build_toolchain.sh "${{ matrix.target }}"
 
