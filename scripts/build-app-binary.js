@@ -96,7 +96,7 @@ const banner = [
   if (!win) fs.chmodSync(exePath, 0o755);
 
   // Copy only runtime resources. JavaScript application modules are embedded.
-  for (const name of ['public', 'toolchain', 'libraries/standard', 'licenses', 'README.md', 'LICENSE']) copyItem(name);
+  for (const name of ['public', 'toolchain', 'libraries/standard', 'licenses', 'backend/intrascada-pluginapi', 'README.md', 'LICENSE']) copyItem(name);
   fs.mkdirSync(path.join(out, 'node_modules'), { recursive: true });
   for (const moduleName of Object.keys(packageJson.dependencies || {})) {
     const modulePath = path.join(root, 'node_modules', moduleName);

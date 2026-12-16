@@ -453,6 +453,7 @@ const pluginManager = new PluginManager({
     appRoot: APP_PATHS.appRoot,
     pluginDir: startupSettings.pluginRoot,
     configDir: APP_PATHS.pluginConfigs,
+    intraApiPath: path.join(APP_PATHS.appRoot, 'backend', 'intrascada-pluginapi'),
     runtimePath: path.join(APP_PATHS.appRoot, 'runtime', process.platform === 'win32' ? 'node.exe' : 'node')
 });
 const IO_MAPPINGS_PATH = path.join(APP_PATHS.configRoot, 'io-mappings.json');
@@ -806,7 +807,29 @@ const server = http.createServer(async (req, res) => {
             try {
                 const body = await readJson(req, 70 * 1024 * 1024);
                 const installed = await pluginManager.installArchive(body.archiveBase64);
-                return sendJson(res, 201, { ok: true, plugin: installed, plugins: pluginManager.list() });
+                ioManager.setChannels(pluginManager.refreshCatalog());
+                return sendJson(res, 201, { ok: true, plugin: installed, plugins: pluginManager.list(), channels: pluginManager.getChannels() });
+            } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
+        }
+        const pluginConfigMatch = url.pathname.match(/^\/api\/plugins\/([a-z0-9][a-z0-9._-]{1,63})\/config$/);
+        if (pluginConfigMatch && req.method === 'GET') {
+            try { return sendJson(res, 200, { ok: true, ...pluginManager.getPluginConfig(pluginConfigMatch[1]) }); }
+            catch (err) { return sendJson(res, 404, { ok: false, error: err.message }); }
+        }
+        if (pluginConfigMatch && req.method === 'POST') {
+            try {
+                const body = await readJson(req, 5 * 1024 * 1024);
+                const config = await pluginManager.savePluginConfig(pluginConfigMatch[1], body);
+                ioManager.setChannels(pluginManager.refreshCatalog());
+                return sendJson(res, 200, { ok: true, ...config, plugins: pluginManager.list(), channels: pluginManager.getChannels() });
+            } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
+        }
+        const pluginInstancesMatch = url.pathname.match(/^\/api\/plugins\/([a-z0-9][a-z0-9._-]{1,63})\/instances$/);
+        if (pluginInstancesMatch && req.method === 'POST') {
+            try {
+                const instance = await pluginManager.createInstance(pluginInstancesMatch[1]);
+                ioManager.setChannels(pluginManager.refreshCatalog());
+                return sendJson(res, 201, { ok: true, instance, plugins: pluginManager.list(), channels: pluginManager.getChannels() });
             } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
         }
         const pluginActionMatch = url.pathname.match(/^\/api\/plugins\/([a-z0-9][a-z0-9._-]{1,63})\/(enable|disable|restart|uninstall|command)$/);

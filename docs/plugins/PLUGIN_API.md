@@ -72,3 +72,7 @@ A plugin must not execute inside PLC scan. All fieldbus/network operations run i
 ## Security and packaging
 
 Plugin ZIPs are path-validated and bounded by archive entry count and expanded size. The host does not install dependencies or run package lifecycle scripts. Publish dependencies inside the plugin package. Plugins execute with the permissions of the SoftPLC process; install only trusted packages. The plugin API version is checked during handshake.
+
+## IntraSCADA plugin compatibility
+
+The SoftPLC-native API above remains supported for new native extensions. For existing third-party drivers, SoftPLC also accepts packages built against the **IntraSCADA Plugin API**. See [`INTRASCADA_COMPATIBILITY.md`](INTRASCADA_COMPATIBILITY.md) for package layout, IPC behavior, channel mapping, and compatibility boundaries. Prefer installing existing IntraSCADA packages unchanged rather than porting them to the SoftPLC-native API.

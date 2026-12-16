@@ -10,6 +10,7 @@ const required = [
   executable,
   path.join(root, 'runtime', win ? 'node.exe' : 'node'),
   path.join(root, 'public', 'index.html'),
+  path.join(root, 'backend', 'intrascada-pluginapi', 'index.js'),
   path.join(root, 'node_modules', 'koffi'),
   path.join(root, 'toolchain', target, win ? 'iec2c.exe' : 'iec2c'),
   path.join(root, 'toolchain', target, win ? 'tcc.exe' : 'tcc'),
@@ -23,8 +24,13 @@ if (missing.length) {
 }
 const stat = fs.statSync(executable);
 if (!stat.isFile() || stat.size < 1024 * 1024) throw new Error('Embedded application executable is unexpectedly small.');
-const sourceFiles = ['server.js', 'launcher.js', 'backend'];
+const sourceFiles = ['server.js', 'launcher.js'];
 const leaked = sourceFiles.filter(file => fs.existsSync(path.join(root, file)));
 if (leaked.length) throw new Error(`Unbundled application source files found in package: ${leaked.join(', ')}`);
+const backendRuntime = path.join(root, 'backend');
+if (fs.existsSync(backendRuntime)) {
+  const unexpected = fs.readdirSync(backendRuntime).filter(name => name !== 'intrascada-pluginapi');
+  if (unexpected.length) throw new Error(`Unbundled backend source files found in package: ${unexpected.join(', ')}`);
+}
 if (fs.existsSync(path.join(root, 'plugins'))) throw new Error('Plugin packages must not be bundled inside the SoftPLC application.');
 console.log(`Standalone SEA package ${target} validated (${required.length} required entries; no bundled plugins).`);
