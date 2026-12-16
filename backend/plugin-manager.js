@@ -60,11 +60,12 @@ function readIntraPackage(dir, folderName) {
     // IntraSCADA v5 ships UI definitions separately from the channel/parameter schema.
     // Keep these JSON files intact and expose them to the generic SoftPLC form renderer.
     const uiDir = ['v5', 'v4', 'v3', ''].map(v => path.join(dir, v)).find(candidate =>
-        ['formPluginCommon.json', 'channelform.json', 'channelfolder.json'].some(name => fs.existsSync(path.join(candidate, name)))
+        ['formCommon.json', 'formPluginCommon.json', 'channelform.json', 'channelfolder.json'].some(name => fs.existsSync(path.join(candidate, name)))
     ) || dir;
     const forms = {};
-    for (const [key, file] of Object.entries({ formPluginCommon: 'formPluginCommon.json', channelform: 'channelform.json', channelfolder: 'channelfolder.json' })) {
-        const full = path.join(uiDir, file); if (fs.existsSync(full)) forms[key] = safeJson(full, {});
+    for (const [key, candidates] of Object.entries({ formPluginCommon: ['formCommon.json', 'formPluginCommon.json'], channelform: ['channelform.json'], channelfolder: ['channelfolder.json'] })) {
+        const file = candidates.find(name => fs.existsSync(path.join(uiDir, name)));
+        if (file) forms[key] = safeJson(path.join(uiDir, file), {});
     }
     const locale = safeJson(path.join(dir, 'locale', 'ru.json'), {});
     const module = platformModule(manifest.module || 'index.js');

@@ -66,6 +66,7 @@ function makeDeclarationRow(d,v,timerFields=[]){let type=(v&&v.iecType)||d.type|
 function syncDeclarationScroll(){let e=$('declaration-editor'),p=$('decl-highlight'),g=$('decl-line-numbers');p.scrollTop=e.scrollTop;p.scrollLeft=e.scrollLeft;if(g)g.scrollTop=e.scrollTop}
 function syncEditorScroll(){let e=$('editor'),p=$('editor-highlight'),g=$('editor-line-numbers');p.scrollTop=e.scrollTop;p.scrollLeft=e.scrollLeft;if(g)g.scrollTop=e.scrollTop}
 let selectedTreeNode='project',currentWorkspaceKind='editor';
+let pluginManagerItems=[];
 const expandedTreeNodes=new Set(['cat:prg']);
 // Explorer folders are virtual project metadata: source files remain in src/ and
 // compilation order / IEC include paths are not affected by visual grouping.
@@ -88,7 +89,7 @@ function treeNode(id,label,icon,depth=0,active=false,meta='',opts={}){
 }
 function categoryObjects(category){
   if(category==='tasks')return (structure.tasks||[]).map(x=>({name:x.name,id:'task:'+x.name,icon:'◷',kind:'task'}));
-  if(category==='plugins')return [...new Set((ioMappingData.channels||[]).map(x=>x.pluginId||x.plugin||x.pluginName).filter(Boolean))].map(n=>({name:n,id:'plugin:'+n,icon:'↔',kind:'plugin'}));
+  if(category==='plugins')return pluginManagerItems.filter(p=>p.apiType==='intrascada').map(p=>({name:p.id,id:'plugin:'+p.id,icon:'↔',kind:'plugin',meta:p.state||'stopped'}));
   if(category==='gvl')return (structure.globalVariables&&structure.globalVariables.length?structure.globalVariables:files.filter(f=>/\.gvl$/i.test(f.name)||/^GVL_.+\.st$/i.test(f.name)).map(f=>({name:f.name.replace(/\.(gvl|st)$/i,''),file:f.name}))).map(o=>({name:o.name||o.gvlName||o.file,id:'file:'+(o.file||o.fileName||o.name),icon:'▦',kind:'file'}));
   const source=category==='fb'?structure.functionBlocks:category==='functions'?structure.functions:structure.programs;
   return (source||[]).map(o=>{const name=o.name||o.file,file=o.file||o.fileName||name;return {name,id:`pou:${category}:${name}`,icon:category==='fb'?'▣':category==='functions'?'ƒ':'▤',kind:'pou',file}});
@@ -233,9 +234,12 @@ function selectTreeNode(id){
   // visible so library entries can be dragged directly onto its code surface.
   if(id.startsWith('cat:')||id.startsWith('library:')||id.startsWith('folder:')){
     selectedTreeNode=id;hideTreeMenu();
+    if(id==='cat:plugins'){
+      expandedTreeNodes.add(id);currentWorkspaceKind='plugins';showObjectWorkspace('plugins');renderTree();syncVariableSubscription();return;
+    }
     if(expandedTreeNodes.has(id))expandedTreeNodes.delete(id);else expandedTreeNodes.add(id);
     if(id==='library:user'&&expandedTreeNodes.has(id))loadUserLibrary().then(()=>renderTree());
-    if(id.startsWith('cat:')&&['tasks','plugins'].includes(id.slice(4))){currentWorkspaceKind=id.slice(4);showObjectWorkspace(currentWorkspaceKind);syncVariableSubscription();}
+    if(id.startsWith('cat:')&&id.slice(4)==='tasks'){currentWorkspaceKind='tasks';showObjectWorkspace('tasks');syncVariableSubscription();}
     renderTree();return;
   }
   // Flush the currently visible editor before changing documents or workspaces.
@@ -311,6 +315,7 @@ async function createTreeObject(type){
 
 function showEditorWorkspace(){applyWorkspaceVisibility('editor');currentWorkspaceKind='editor'}
 function showObjectWorkspace(kind,name=''){
+  const inlineModal=$('intra-config-modal');if(inlineModal?.classList.contains('isc-inline-host')){inlineModal.classList.remove('isc-inline-host');document.body.appendChild(inlineModal);inlineModal.hidden=true;}
   currentWorkspaceKind=kind;applyWorkspaceVisibility('object');let w=$('object-workspace');
   const card=(title,body)=>`<div class="workspace-card"><h3>${title}</h3>${body}</div>`;
   if(kind==='project'){
@@ -322,11 +327,14 @@ function showObjectWorkspace(kind,name=''){
     renderTaskWorkspace();
     loadTaskConfiguration(selectedTaskName);
     return;
-  }else if(kind==='plugin'||kind==='plugins'){
-    let channels=ioMappingData.channels||[],maps=ioMappingData.mappings||[];
-    w.innerHTML=`<div class="workspace-title">${kind==='plugin'?'Plugin: '+ioEsc(name):'Plugins'}</div><div class="workspace-subtitle">Каналы драйверов и отображение в общую память IEC</div><div class="workspace-grid">${card('Каналы',`<strong>${channels.length}</strong><p class="hint">Обнаруженные каналы плагинов</p>`)}${card('I/O Mapping',`<strong>${maps.length}</strong><p class="hint">Связи Channel → IEC variable</p>`)}${card('Активные связи',`<strong>${maps.filter(m=>m.enabled!==false).length}</strong><p class="hint">Включённые маппинги</p>`)}</div><div class="workspace-actions"><button class="primary" onclick="switchRightTab('channels',document.querySelector('.right-tabs .tab-btn:nth-child(3)'))">Открыть конфигуратор I/O Mapping</button><button onclick="refreshIoMappings()">Обновить каналы</button></div><div class="workspace-card" id="plugin-manager-card" style="margin-top:12px"><h3>Установленные расширения</h3><div id="plugin-manager-list" class="hint">Загрузка списка плагинов…</div><div class="workspace-actions"><input id="plugin-package-file" type="file" accept=".zip,application/zip"><button class="primary" onclick="installPluginPackage()">Установить пакет</button><button onclick="refreshPluginManager()">Обновить</button></div><p class="hint">Поддерживаются пакеты SoftPLC (plugin.json) и готовые плагины IntraSCADA (manifest.json, .ih, модуль и зависимости). После установки экземпляр выключен до явного включения.</p></div><div class="workspace-card" style="margin-top:12px"><h3>Каналы</h3><table class="workspace-table"><thead><tr><th>ID</th><th>Название</th><th>Тип</th><th>Адрес</th></tr></thead><tbody>${channels.map(c=>`<tr><td>${ioEsc(c.id)}</td><td>${ioEsc(c.title||c.chan||'')}</td><td>${ioEsc(c.vartype||'—')}</td><td>${ioEsc(c.address||'—')}</td></tr>`).join('')||'<tr><td colspan="4" class="hint">Runtime пока не сообщил каналы. Состав каналов определяется подключённым Plugin Host.</td></tr>'}</tbody></table></div><div class="workspace-note">Маппинг направляет данные каналов через I/O Manager в GVL / Process Image. FB и PRG обращаются к этим переменным как к обычным глобальным IEC-переменным. Качество данных, HOLD / SAFE_VALUE и таймауты настраиваются в конфигураторе справа.</div>`;
+  }else if(kind==='plugins'){
+    w.innerHTML=`<div class="workspace-title">Plugins</div><div class="workspace-subtitle">Установка расширений и состояние экземпляров плагинов</div><div class="workspace-card plugin-install-card"><div class="plugin-install-row"><input id="plugin-package-file" type="file" accept=".zip,application/zip"><button class="primary" onclick="installPluginPackage()">Установить плагин</button><button onclick="refreshPluginManager()">Обновить</button></div></div><div id="plugin-manager-list" class="plugin-manager-list"><div class="hint">Загрузка списка плагинов…</div></div>`;
     refreshPluginManager();
-  }else if(kind==='standard-fb'||kind==='standard-fn'||kind==='user'){
+  }else if(kind==='plugin'){
+    const plugin=pluginManagerItems.find(p=>p.id===name);
+    w.innerHTML=`<div class="workspace-title">${ioEsc(plugin?.name||name)}</div><div class="workspace-subtitle">Экземпляр плагина · ${ioEsc(name)}</div><div class="plugin-instance-toolbar"><span class="plugin-status-pill ${ioEsc(plugin?.state||'stopped')}">${ioEsc(plugin?.state||'stopped')}</span><span class="hint">${Number(plugin?.channels?.length||0)} каналов</span><span class="spacer"></span><button onclick="pluginAction('${ioEsc(name)}','${plugin?.enabled?'disable':'enable'}')">${plugin?.enabled?'Выключить':'Включить'}</button><button onclick="pluginAction('${ioEsc(name)}','restart')">Перезапустить</button></div><div id="plugin-config-mount" class="plugin-config-mount"><div class="hint">Загрузка конфигурации плагина…</div></div>`;
+    mountPluginConfigurator(name);
+    }else if(kind==='standard-fb'||kind==='standard-fn'||kind==='user'){
     renderLibraryWorkspace(kind);return;
   }else{
     let category=TREE_CATEGORIES.find(c=>c.id===kind),arr=files.filter(f=>kind==='fb'?/\bFUNCTION_BLOCK\b/i.test(f.content||''):kind==='prg'?/\bPROGRAM\b/i.test(f.content||''):kind==='gvl'?isGvlFile(f.name):kind==='functions'?/\bFUNCTION\s+/i.test(f.content||'')&&!/\bFUNCTION_BLOCK\b/i.test(f.content||''):false);
@@ -589,16 +597,35 @@ async function runtimeAction(action){let r=await apiFetch('/api/runtime',{method
 async function runtimeToggle(){const badge=$('rt-state-badge');const paused=badge?.textContent==='PAUSED';const running=badge?.textContent==='RUNNING';return runtimeAction(running?'pause':'resume')}
 async function sysAction(action){let r=await apiFetch('/api/system',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})});let d=await r.json();if(!d.ok)logMsg(d.error,'#ff6b78')}
 async function refreshPluginManager(){
-  const box=$('plugin-manager-list');if(!box)return;
   try{
     const r=await apiFetch('/api/plugins'),d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||r.status);
-    const items=d.plugins||[], intra=items.filter(p=>p.apiType==='intrascada'), other=items.filter(p=>p.apiType!=='intrascada');
-    const packages=new Map();for(const p of intra){if(!packages.has(p.packageId||p.id))packages.set(p.packageId||p.id,[]);packages.get(p.packageId||p.id).push(p);}
-    const folderHtml=[...packages.entries()].map(([packageId,instances])=>{const multi=instances.some(p=>p.single===false);return `<section class="plugin-package-folder"><header><span>📁</span><b>${ioEsc(instances[0].name||packageId)}</b><small>${ioEsc(packageId)} · ${instances[0].version||'—'}</small>${multi?`<button onclick="createPluginInstance('${ioEsc(packageId)}')">+ Экземпляр</button>`:''}</header><div class="plugin-instance-list">${instances.map(p=>`<div class="plugin-instance-row" role="button" tabindex="0" onclick="configurePlugin('${ioEsc(p.id)}')"><span>▣</span><b>${ioEsc(p.id)}</b><small>${ioEsc(p.state||'stopped')} · ${Number(p.channels?.length||0)} каналов</small><span class="plugin-instance-actions"><button onclick="event.stopPropagation();pluginAction('${ioEsc(p.id)}','${p.enabled?'disable':'enable'}')">${p.enabled?'Выключить':'Включить'}</button><button onclick="event.stopPropagation();pluginAction('${ioEsc(p.id)}','restart')">↻</button></span></div>`).join('')}</div></section>`}).join('');
-    const otherHtml=other.map(p=>`<div class="plugin-instance-row"><b>${ioEsc(p.name||p.id)}</b><small>${ioEsc(p.state||'—')}</small></div>`).join('');
-    box.innerHTML=items.length?`<div class="plugin-manager-browser"><div class="plugin-manager-tree"><div class="plugin-tree-caption">УСТАНОВЛЕННЫЕ ПЛАГИНЫ</div>${folderHtml}${otherHtml||''}</div><div class="plugin-manager-hint"><b>Выберите экземпляр плагина</b><p>Для плагинов с <code>single: 0</code> экземпляры объединены в папку пакета. Выбор экземпляра открывает справа его параметры, каналы и настройки группировки.</p><p>Каналы могут находиться непосредственно в корне, в папке или внутри узла устройства.</p></div></div><div class="hint">IntraSCADA: ${intra.length} экземпляр(ов). Папка соответствует установленному пакету, вложенные элементы — его экземплярам.</div>`:'<div class="hint">Плагины не установлены. Можно установить ZIP-пакет SoftPLC или готовый пакет IntraSCADA.</div>';
-  }catch(e){box.textContent='Plugin Manager: '+e.message}
+    pluginManagerItems=d.plugins||[];
+    const box=$('plugin-manager-list');if(!box)return;
+    const intra=pluginManagerItems.filter(p=>p.apiType==='intrascada');
+    const groups=new Map();
+    for(const p of intra){const key=p.packageId||p.id;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(p);}
+    const statusLabel=p=>p.error?'Ошибка':(['running','ready'].includes(p.state)?'Работает':p.state==='starting'?'Запуск':p.state==='stopped'?'Остановлен':p.state||'Неизвестно');
+    const html=[...groups.entries()].map(([packageId,instances])=>`<section class="plugin-package-card"><header><div><b>${ioEsc(instances[0].name||packageId)}</b><small>${ioEsc(packageId)} · ${ioEsc(instances[0].version||'—')}</small></div>${instances[0].single===false?`<button onclick="createPluginInstance('${ioEsc(packageId)}')">＋ Экземпляр</button>`:''}</header><div class="plugin-instance-grid">${instances.map(p=>`<article class="plugin-instance-card"><div class="plugin-instance-main"><span class="plugin-status-dot ${ioEsc(p.state||'stopped')}"></span><div><b>${ioEsc(p.id)}</b><small>${ioEsc(statusLabel(p))}${p.pid?` · PID ${p.pid}`:''}</small></div></div><div class="plugin-instance-meta">${Number(p.channels?.length||0)} каналов${p.error?`<span class="plugin-error">${ioEsc(p.error)}</span>`:''}</div><div class="plugin-instance-actions"><button class="primary" onclick="selectTreeNode('plugin:${ioEsc(p.id)}')">Настроить</button><button onclick="pluginAction('${ioEsc(p.id)}','${p.enabled?'disable':'enable'}')">${p.enabled?'Выключить':'Включить'}</button><button onclick="pluginAction('${ioEsc(p.id)}','restart')" title="Перезапустить">↻</button></div></article>`).join('')}</div></section>`).join('');
+    const other=pluginManagerItems.filter(p=>p.apiType!=='intrascada');
+    box.innerHTML=(html||'')+(other.length?`<section class="plugin-package-card"><header><b>Другие плагины</b></header>${other.map(p=>`<div class="plugin-instance-card"><b>${ioEsc(p.name||p.id)}</b><span>${ioEsc(p.state||'—')}</span></div>`).join('')}</section>`:'')||'<div class="plugin-empty-state">Плагины ещё не установлены. Выберите ZIP-пакет для установки.</div>';
+    renderTree();
+  }catch(e){const box=$('plugin-manager-list');if(box)box.textContent='Plugin Manager: '+e.message;}
 }
+async function mountPluginConfigurator(id){
+  const mount=$('plugin-config-mount'),modal=$('intra-config-modal');if(!mount||!modal)return;
+  mount.appendChild(modal);modal.classList.add('isc-inline-host');modal.hidden=false;
+  try{
+    await openIntraConfigurator(id,apiFetch,async()=>{await refreshPluginManager();await refreshIoMappings();logMsg(`Конфигурация ${id} сохранена.`,'#42d392')});
+    // The configuration editor is embedded in the selected instance workspace.
+    modal.hidden=false;
+    const tabs=modal.querySelectorAll('[data-isc-tab]');
+    tabs.forEach(b=>{const keep=['params','channels'].includes(b.dataset.iscTab);b.hidden=!keep;});
+    const pages=modal.querySelectorAll('.isc-tab-page');
+    pages.forEach(p=>{p.hidden=!['params','channels'].includes(p.dataset.page);});
+    const save=modal.querySelector('.isc-tabs .primary');if(save)save.textContent='СОХРАНИТЬ';
+  }catch(e){mount.innerHTML=`<div class="plugin-empty-state">Не удалось загрузить конфигурацию: ${ioEsc(e.message)}</div>`;}
+}
+
 async function pluginAction(id,action){if(action==='uninstall'&&!confirm(`Удалить экземпляр/пакет ${id}?`))return;const r=await apiFetch(`/api/plugins/${encodeURIComponent(id)}/${action}`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}),d=await r.json();if(!d.ok)return alert(d.error||'Plugin action failed');await refreshPluginManager();await refreshIoMappings()}
 async function configurePlugin(id){try{await openIntraConfigurator(id,apiFetch,async()=>{await refreshPluginManager();await refreshIoMappings();logMsg(`Конфигурация ${id} сохранена.`,'#42d392')})}catch(e){alert('Настройка плагина: '+e.message)}}
 async function saveIntraPluginConfig(){try{await saveIntraConfigurator()}catch(e){alert('Сохранение конфигурации: '+e.message)}}

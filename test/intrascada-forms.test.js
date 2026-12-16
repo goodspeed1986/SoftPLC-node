@@ -14,7 +14,7 @@ test('loads IntraSCADA v5 parameter/channel/folder UI schemas and locale', t => 
   fs.writeFileSync(path.join(root, 'demo.json'), JSON.stringify({ name: 'Demo', params: [{ name: 'host', val: '127.0.0.1' }], chpattern: [{ name: 'address', type: 'STRING' }] }));
   fs.writeFileSync(path.join(root, 'index.js'), '');
   fs.mkdirSync(path.join(root, 'v5'));
-  for (const file of ['formPluginCommon.json', 'channelform.json', 'channelfolder.json']) fs.writeFileSync(path.join(root, 'v5', file), JSON.stringify({ grid: [], p1: [] }));
+  for (const file of ['formCommon.json', 'channelform.json', 'channelfolder.json']) fs.writeFileSync(path.join(root, 'v5', file), JSON.stringify({ grid: [], p1: [] }));
   fs.mkdirSync(path.join(root, 'locale'));
   fs.writeFileSync(path.join(root, 'locale', 'ru.json'), JSON.stringify({ host: 'IP' }));
   const pkg = readIntraPackage(root, 'demo');
