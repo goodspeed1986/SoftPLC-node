@@ -426,7 +426,7 @@ class PluginManager extends EventEmitter {
         const soft = this.discover().find(x => x.apiType === 'softplc' && x.manifest?.id === id);
         if (soft && !soft.error) return { id, apiType: 'softplc', config: this._readConfig(id, soft.manifest), parameterSchema: [], channelSchema: [] };
         const instance = this._findIntraInstance(id); if (!instance) throw new Error(`Plugin instance '${id}' is not installed`);
-        return { id, packageId: instance.pkg.id, name: instance.pkg.name, apiType: 'intrascada', config: instance.config, parameterSchema: instance.pkg.schema.params || [], channelSchema: instance.pkg.schema.chpattern || [], channelDefault: instance.pkg.manifest.default_channel || instance.pkg.schema.chdefault || {}, nodeFolderDefault: instance.pkg.manifest.default_channel_node_folder || { foldertype: 'node', chan: '$NewNode', unitid: 1 }, forms: instance.pkg.forms || {}, locale: instance.pkg.locale || {} };
+        return { id, packageId: instance.pkg.id, name: instance.pkg.name, apiType: 'intrascada', single: instance.pkg.single, sharedNodeFolderFields: instance.pkg.manifest.share_node_folder_fields || [], config: instance.config, parameterSchema: instance.pkg.schema.params || [], channelSchema: instance.pkg.schema.chpattern || [], channelDefault: instance.pkg.manifest.default_channel || instance.pkg.schema.chdefault || {}, nodeFolderDefault: instance.pkg.manifest.default_channel_node_folder || { foldertype: 'node', chan: '$NewNode', unitid: 1 }, forms: instance.pkg.forms || {}, locale: instance.pkg.locale || {} };
     }
     async savePluginConfig(id, patch) {
         if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('Plugin config must be an object');

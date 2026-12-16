@@ -223,3 +223,9 @@ SoftPLC uses the **IntraSCADA Plugin API** to run existing IntraSCADA extensions
 The IntraSCADA configuration window provides the plugin parameter editor, hierarchical channel/folder editor, channel table, and dedicated debugger/journal/plugin-log tabs. Form layout and controls are generated from the JSON definitions (`grid`, `type`, `data`, `default`, `visible`, `hide`, and field order); Russian labels are resolved from `locale/ru.json` when available. Channel folders and node folders remain in the plugin configuration tree but are not published as process-image I/O channels. Only actual channels are exposed to I/O Mapping.
 
 The supported API contract is the IntraSCADA Plugin API compatibility layer described above. This does not claim to emulate the complete IntraSCADA application (historian, visualization runtime, device database, or unrelated platform services).
+
+### IntraSCADA: экземпляры, узлы и группировка каналов
+
+Для IntraSCADA-плагинов с `manifest.json: { "single": 0 }` Plugin Manager визуально группирует экземпляры в папку пакета. Внутри неё отображаются отдельные экземпляры (`modbus1`, `modbus2` и т. д.); конфигурация, параметры, каналы и состояние запуска каждого экземпляра независимы. Выбор экземпляра открывает справа выдвижную панель конфигуратора с вкладками параметров плагина, каналов, таблицы каналов и диагностики.
+
+В конфигураторе каналы можно располагать в корне, объединять в обычные папки и размещать внутри узлов устройств. Узлы могут содержать вложенные папки и каналы. Для каналов внутри узла форма `channelform.json` получает контекст узла (`parentname`, `parentunitid`, `parentoffset`). Поля, перечисленные в `manifest.json: share_node_folder_fields` (например, `r`, `parentoffset`, `unitid` у Modbus v5), наследуются каналами узла при сохранении конфигурации. Папки и узлы остаются структурными объектами конфигурации и не публикуются как I/O-каналы.
