@@ -55,7 +55,7 @@ npm start
 CI/CD разделён на два независимых workflow (оба запускаются вручную через Actions):
 
 1. **Build SoftPLC Toolchain** (`.github/workflows/build-toolchain.yml`) — собирает MatIEC/TinyCC для Windows x64, macOS ARM64, Linux x64 и Linux ARM64. Публикует версионированные архивы `softplc-toolchain-<target>.zip` в GitHub Release с тегом `toolchain-vX.Y.Z`. Linux ARMv7 временно исключён.
-2. **Build SoftPLC Application** (`.github/workflows/build-standalone.yml`) — скачивает выбранную версию Toolchain Release, собирает приложение в Node.js SEA executable и публикует платформенные пакеты в Release `vX.Y.Z`. В каталоге приложения остаются только исполняемый файл и необходимые runtime-ресурсы (Koffi, Web UI, плагины, библиотеки и Toolchain).
+2. **Build SoftPLC Application** (`.github/workflows/build-standalone.yml`) — скачивает выбранную версию Toolchain Release, собирает приложение в Node.js SEA executable и публикует платформенные пакеты в Release `vX.Y.Z`. В каталоге приложения остаются исполняемый файл и runtime-ресурсы (Koffi, Web UI, библиотеки и Toolchain). Плагины устанавливаются отдельно в настраиваемый каталог данных.
 
 Сначала запустите **Build SoftPLC Toolchain**, укажите версию и дождитесь публикации `toolchain-vX.Y.Z`. Затем запустите **Build SoftPLC Application** с той же версией Toolchain. Для публикации общего релиза приложения выберите `target=all` и `publish_release=true`.
 
@@ -212,7 +212,7 @@ TIME и прочие read-only/неподдерживаемые поля не п
 
 Поток данных отделён от PLC scan thread:
 
-1. `PluginHost` принимает сообщения драйвера в отдельном Node.js child process.
+1. `PluginManager` запускает каждый установленный драйвер в отдельном Node.js child process и принимает его IPC-сообщения.
 2. `IoManager` проверяет mapping, тип, направление и качество, применяет transform.
 3. Все входы одного пакета драйвера записываются одним вызовом `engine.writeInputs()` в SharedArrayBuffer.
 4. Native runtime забирает согласованный snapshot на границе scan через `apply_inputs_from_shm()`.
@@ -226,7 +226,7 @@ TIME и прочие read-only/неподдерживаемые поля не п
 
 ```json
 {
-  "channelId": "1",
+  "channelId": "vendor.modbus-tcp:holding-register-0",
   "variable": "STD_CONF.G_TEMPERATURE",
   "direction": "input",
   "scale": 1,
@@ -263,13 +263,13 @@ GVL-переменные с `%I` экспортируются как входы.
 ### API для редактора
 
 - `GET /api/io-mappings` — mappings, их runtime status, доступные IEC variables и Modbus channels.
-- `POST /api/io-mappings` с телом `{ "mappings": [...] }` — сохранить mapping в `plugins/modbus/config.json` и применить его без перезапуска PLC.
+- `POST /api/io-mappings` с телом `{ "mappings": [...] }` — сохранить mapping в пользовательском системном каталоге настроек и применить его без перезапуска PLC.
 
 `GET`/`POST` возвращают runtime-поля `resolved`, `quality`, `ageMs` и `error` в `status`. После компиляции или Online Change registry перечитывается автоматически при следующем обмене I/O.
 
-### Текущая конфигурация из поставки
+### Каналы установленных расширений
 
-`plugins/modbus/config.json` сохранён с `enabled: false`, как в исходном конфиге. Поэтому Modbus child process не стартует до явного включения. Пример mapping с `IN_ModbusHolding0` оставлен в старом формате; он разрешится только если такая IEC input-переменная присутствует в текущем проекте и её имя уникально.
+Состав каналов поступает от установленных плагинов через IPC `io:channels`. Глобальный ID канала имеет формат `<pluginId>:<localChannelId>`. Драйверы не поставляются в составе SoftPLC и устанавливаются отдельно через Plugin Manager.
 
 
 ## Изменения интерфейса
@@ -332,17 +332,17 @@ UI adjustment: removed the redundant “Structured Text · Program body” bar; 
 
 ## Validation performed
 
-- `node --check` passed for all JavaScript files in this package.
-- `npm test`: 17 tests passed in the current validation run.
-- `npm run test:plugins`: 2 tests passed (PluginHost configuration normalization and IPC event routing).
-- `npm ci` could not complete in the execution environment because DNS resolution for `registry.npmjs.org` failed (`EAI_AGAIN`). Therefore dependency installation and full server startup were not verified here.
-- The uploaded archive did not include `scripts/`, the native MatIEC/TinyCC toolchain, or a runnable PLC project fixture. Compiler execution, native runtime scan, browser interaction, and physical Modbus communication were not tested.
+- `node --check` passed for the changed JavaScript modules and frontend bundle.
+- `npm test`: 30 tests passed in the current validation run.
+- Plugin Manager, PluginHost compatibility, and platform path tests: 11 tests passed.
+- Dependencies were not installed in this environment (`node_modules` is absent), so full HTTP server startup, browser interaction, and ZIP installation through the real `adm-zip` dependency were not executed.
+- MatIEC/TinyCC compilation, native PLC scan, macOS code signing, and physical fieldbus communication were not tested in this environment.
 
-The archive is a replacement bundle for the available frontend/backend source files and package manifests. Merge it into the existing SoftPLC project root; preserve your local `scripts/`, `bin/`, project data, and configuration directories.
+The archive is a full replacement project tree, including backend, frontend, tests, scripts, documentation, and GitHub Actions workflows. Preserve your existing user projects, runtime data, system settings, and locally built Toolchain artifacts when replacing the source tree.
 
 ## Системные настройки и библиотека IDE
 
-Системные настройки хранятся в `system-settings.json`. Поддерживаются пути к TinyCC (`tcc`), MatIEC (`iec2c`) и `matiec/lib`, каталогам проектов и библиотек, уровень и файл логирования, HTTP/WebSocket порт, период телеметрии, WebSocket watchdog, автоматические ZIP-резервные копии (интервал, каталог и глубина хранения), а также тема интерфейса. HTTP и WebSocket используют один порт; изменение порта требует перезапуска сервера.
+Системные настройки хранятся в `system-settings.json`. Поддерживаются пути к TinyCC (`tcc`), MatIEC (`iec2c`) и `matiec/lib`, каталогам проектов, библиотек и устанавливаемых плагинов, уровень и файл логирования, HTTP/WebSocket порт, период телеметрии, WebSocket watchdog, автоматические ZIP-резервные копии (интервал, каталог и глубина хранения), а также тема интерфейса. HTTP и WebSocket используют один порт; изменение порта требует перезапуска сервера.
 
 В настройках доступна диагностика наличия файлов toolchain и каталогов. Она проверяет доступность путей и право запуска исполняемых файлов, но не заменяет тестовую компиляцию IEC-проекта.
 
@@ -397,7 +397,7 @@ npm run start:standalone
 
 ### Сборка standalone-бинарника
 
-Сборка выполняется на runner целевой платформы. В workflow устанавливаются `esbuild` и `postject`, JavaScript приложения объединяется и встраивается в Node.js SEA executable. Рядом с executable остаются необходимые ресурсы: `public/`, плагины, стандартные библиотеки, Toolchain, нативный модуль Koffi и отдельный Node.js runtime для запуска изолированных процессов плагинов. Исходные файлы backend приложения (`server.js`, `index.js` и остальные модули) в пакет не копируются.
+Сборка выполняется на runner целевой платформы. В workflow устанавливаются `esbuild` и `postject`, JavaScript приложения объединяется и встраивается в Node.js SEA executable. Рядом с executable остаются необходимые ресурсы: `public/`, стандартные библиотеки, Toolchain, нативный модуль Koffi и отдельный Node.js runtime, который используется для запуска внешних процессов плагинов. Каталог с пакетами плагинов в приложение не копируется. Исходные файлы backend приложения (`server.js`, `index.js` и остальные модули) в пакет не копируются.
 
 Локально для сборки требуются Node.js 22.16.0, `npm ci`, `npm install --no-save --no-package-lock esbuild@0.25.5 postject@1.0.0-alpha.6`, а также Toolchain соответствующей платформы. Затем выполните `node scripts/build-app-binary.js <target> <version>`.
 
@@ -412,17 +412,71 @@ CI/CD состоит из двух ручных workflow:
 
 ### Упаковка и защита исходников
 
-Backend JavaScript объединяется через esbuild и встраивается в Node.js Single Executable Application с помощью postject. В дистрибутив не копируются исходные файлы backend приложения. Рядом с бинарником остаются нативный модуль Koffi, frontend assets, плагины, IEC-библиотеки и Toolchain. Это усложняет извлечение исходников, но не является криптографической защитой от реверс-инжиниринга. Для macOS выполняется ad-hoc code signing; для публичной поставки потребуется полноценная подпись и notarization, а для Windows — Authenticode signing.
+Backend JavaScript объединяется через esbuild и встраивается в Node.js Single Executable Application с помощью postject. В дистрибутив не копируются исходные файлы backend приложения. Рядом с бинарником остаются нативный модуль Koffi, frontend assets, IEC-библиотеки и Toolchain. Устанавливаемые плагины размещаются вне каталога приложения. Это усложняет извлечение исходников, но не является криптографической защитой от реверс-инжиниринга. Для macOS выполняется ad-hoc code signing; для публичной поставки потребуется полноценная подпись и notarization, а для Windows — Authenticode signing.
 
 ## Структура backend
 
-Реализация серверной части и PLC runtime находится в `backend/`: `index.js` (SoftPlcEngine), `bundler.js` и `codegen.js` (IEC/ST pipeline), `io-manager.js`, `modbus.js`, `plugin-host.js`, `retain.js`, `telemetry-filter.js`, `task-config-utils.js`, `platform-manager.js`, `storage-manager.js`.
+Реализация серверной части и PLC runtime находится в `backend/`: `index.js` (SoftPlcEngine), `bundler.js` и `codegen.js` (IEC/ST pipeline), `io-manager.js`, `modbus.js`, `plugin-manager.js`, `plugin-host.js` (legacy adapter), `retain.js`, `telemetry-filter.js`, `task-config-utils.js`, `platform-manager.js`, `storage-manager.js`.
 
-Реализация backend хранится только в `backend/`; дублирующих CommonJS-файлов в корне нет. Корневые `server.js` и `launcher.js` — точки входа приложения. `public/`, `plugins/`, `toolchain/` и `scripts/` остаются в корне как ресурсы интерфейса, драйверов, компиляторов и сборки. Сборочные пакеты включают каталог `backend/` либо встраивают его код в SEA executable.
+Реализация backend хранится только в `backend/`; дублирующих CommonJS-файлов в корне нет. Корневые `server.js` и `launcher.js` — точки входа приложения. `public/`, `toolchain/` и `scripts/` остаются в корне как ресурсы интерфейса, компиляторов и сборки. Плагины хранятся отдельно в настраиваемом каталоге данных. Сборочные пакеты включают каталог `backend/` либо встраивают его код в SEA executable.
 
 
 ## Структура репозитория и история изменений
 
-Исходный код серверной части и PLC runtime находится в `backend/`. В корне оставлены только точки запуска приложения (`server.js`, `launcher.js`), конфигурация проекта, пользовательский интерфейс (`public/`), драйверы (`plugins/`), Toolchain (`toolchain/`) и инструменты сборки (`scripts/`). Не создавайте копии backend-модулей в корне: при добавлении нового серверного модуля размещайте его в `backend/` и импортируйте через путь `./backend/<module>`.
+Исходный код серверной части и PLC runtime находится в `backend/`. В корне оставлены только точки запуска приложения (`server.js`, `launcher.js`), конфигурация проекта, пользовательский интерфейс (`public/`), Toolchain (`toolchain/`) и инструменты сборки (`scripts/`). Устанавливаемые драйверы находятся вне приложения. Не создавайте копии backend-модулей в корне: при добавлении нового серверного модуля размещайте его в `backend/` и импортируйте через путь `./backend/<module>`.
 
 Все отдельные файлы журнала изменений `CHANGELOG*.md` хранятся в `docs/changelog/`. Новые changelog-файлы также добавляйте только в эту папку. Основной `README.md` остаётся в корне и содержит актуальную документацию и краткое описание структуры проекта.
+
+### Журнал изменений
+
+Все файлы CHANGELOG хранятся в `docs/changelog/`. Новые журналы изменений добавляйте только в эту папку; не размещайте CHANGELOG-файлы в корне репозитория.
+
+## Сборка приложения и GitHub Actions
+
+Workflow **Build SoftPLC Application** запускается вручную через **Actions → Build SoftPLC Application → Run workflow** (`workflow_dispatch`). Он не стартует автоматически после сборки Toolchain и не запускается при `git push`. После публикации Toolchain Release нужно отдельно запустить workflow приложения и указать соответствующий `toolchain_version`.
+
+Задания Windows, macOS и Linux описаны матрицей и запрашивают отдельные GitHub-hosted runners. После нажатия Run workflow задания могут некоторое время находиться в состоянии `Queued` / `Waiting for a runner`; это ожидание доступности runner, а не выполнение скрипта сборки. После выделения runner шаги одного задания выполняются последовательно.
+
+Для macOS DMG перед ad-hoc подписью из `.app` удаляются каталоги метаданных репозиториев и CI (`.git`, `.github`, `.svn`), а также служебные файлы Finder. Эти каталоги не нужны приложению и не должны попадать в подписываемый bundle.
+
+
+## Независимые плагины и Plugin Manager
+
+Драйверы оборудования устанавливаются как отдельные ZIP-пакеты и **не входят** в установщик SoftPLC. Каталог расширений задаётся в System Settings (`pluginRoot`) или переменной окружения `SOFTPLC_PLUGINS_DIR`. По умолчанию используется `Plugins` внутри пользовательского каталога данных SoftPLC; в Portable Mode — внутри `portable-data`.
+
+Каждый пакет содержит `plugin.json`, entry-файл и при необходимости собственные зависимости (например, `node_modules`). SoftPLC не выполняет `npm install` и не запускает install-скрипты из пакета. Плагин запускается отдельным дочерним процессом встроенного Node.js Runtime.
+
+Минимальный манифест:
+
+```json
+{
+  "id": "vendor.modbus-tcp",
+  "name": "Modbus TCP Driver",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "index.js",
+  "enabled": false,
+  "channels": [],
+  "defaultConfig": {}
+}
+```
+
+### IPC Plugin API v1
+
+| Направление | Тип сообщения | Назначение |
+|---|---|---|
+| Host → Plugin | `softplc:configure` | Первичная конфигурация и параметры запуска |
+| Plugin → Host | `softplc:hello` / `softplc:ready` | Handshake и готовность; `hello` содержит `apiVersion` |
+| Plugin → Host | `io:channels` | Публикация списка каналов `{ channels: [{ id, title, ... }] }` |
+| Plugin → Host | `io:input` | Снимок входных значений `{ items: [{ id, value, quality }] }` |
+| Host → Plugin | `io:output` | Новые значения выходных каналов |
+| Host → Plugin | `plugin:command` | Команда расширению |
+| Plugin → Host | `plugin:response` | Ответ на команду, включая `requestId` |
+| Plugin → Host | `plugin:log` / `plugin:status` | Журнал и состояние расширения |
+| Host → Plugin | `softplc:shutdown` | Корректное завершение процесса |
+
+Канал получает глобальный идентификатор `<pluginId>:<localChannelId>`. Это исключает коллизии одинаковых локальных ID разных драйверов. Для I/O mapping используется именно глобальный ID. Входные пакеты проходят через I/O Manager и применяются Runtime согласованным снимком на границе PLC scan. Выходы публикуются после scan и отправляются процессу драйвера через IPC. Сетевой обмен плагина никогда не выполняется в native PLC scan thread.
+
+Пакет устанавливается в Web-IDE → Plugins → «Установить пакет». После установки он выключен; включение выполняется явно. Управление также доступно через `GET /api/plugins`, `POST /api/plugins/install` и `POST /api/plugins/{id}/{enable|disable|restart|uninstall|command}`. Конфигурации плагинов и I/O mappings хранятся отдельно от файлов пакета в системном каталоге настроек пользователя.
+
+Пример минимального расширения и подробный контракт: `docs/plugins/PLUGIN_API.md`, `examples/plugin-template/` и готовый архив `examples/plugin-template.zip`.

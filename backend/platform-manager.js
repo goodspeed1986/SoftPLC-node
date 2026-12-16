@@ -66,6 +66,7 @@ function getPaths(options = {}) {
     const projects = process.env.SOFTPLC_PROJECTS_DIR || path.join(documentsRoot, 'Projects');
     const libraries = process.env.SOFTPLC_LIBRARIES_DIR || path.join(documentsRoot, 'Libraries');
     const toolchainRoot = process.env.SOFTPLC_TOOLCHAIN_DIR || path.join(appRoot, 'toolchain');
+    const defaultPlugins = path.join(dataRoot, 'Plugins');
     return Object.freeze({
         platform, appRoot, portable, configRoot,
         settingsFile: path.join(configRoot, 'system-settings.json'),
@@ -77,12 +78,13 @@ function getPaths(options = {}) {
         backups: path.join(dataRoot, 'Backups'),
         toolchainRoot,
         public: path.join(appRoot, 'public'),
-        plugins: path.join(appRoot, 'plugins'),
+        plugins: process.env.SOFTPLC_PLUGINS_DIR || defaultPlugins,
+        pluginConfigs: path.join(configRoot, 'plugins'),
     });
 }
 
 function ensureDirectories(paths) {
-    for (const key of ['configRoot', 'dataRoot', 'stateRoot', 'cacheRoot', 'projects', 'libraries', 'userLibraries', 'builds', 'logs', 'backups']) {
+    for (const key of ['configRoot', 'dataRoot', 'stateRoot', 'cacheRoot', 'projects', 'libraries', 'userLibraries', 'builds', 'logs', 'backups', 'pluginConfigs']) {
         fs.mkdirSync(paths[key], { recursive: true });
     }
     return paths;

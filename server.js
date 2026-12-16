@@ -10,7 +10,7 @@ const { WebSocketServer } = require('ws');
 const AdmZip = require('adm-zip');
 const { SoftPlcEngine } = require('./backend');
 const { ModbusFieldBus } = require('./backend/modbus');
-const { PluginHost } = require('./backend/plugin-host');
+const { PluginManager } = require('./backend/plugin-manager');
 const { IoManager } = require('./backend/io-manager');
 const { variableMatchesSubscription } = require('./backend/telemetry-filter');
 const { makeTaskInstanceName, resolveTaskDefinitions, buildTaskResourceConfig } = require('./backend/task-config-utils');
@@ -32,7 +32,7 @@ const PUBLIC_DIR = APP_PATHS.public;
 const SYSTEM_SETTINGS_PATH = APP_PATHS.settingsFile;
 function defaultSystemSettings() {
     const tc = require('./backend').resolveToolchain(APP_PATHS.appRoot);
-    return { tccPath: tc.tcc, iec2cPath: tc.iec2c, matiecLibPath: tc.matiecLib, theme: 'dark', projectsRoot: APP_PATHS.projects, libraryRoot: APP_PATHS.libraries, logLevel: 'info', logFilePath: path.join(APP_PATHS.logs, 'softplc.log'), httpPort: Number(process.env.PORT || 3002), telemetryIntervalMs: 250, wsWatchdogMs: 15000, backupEnabled: true, backupIntervalMinutes: 60, backupRetention: 24, backupRoot: APP_PATHS.backups, portableMode: APP_PATHS.portable };
+    return { tccPath: tc.tcc, iec2cPath: tc.iec2c, matiecLibPath: tc.matiecLib, theme: 'dark', projectsRoot: APP_PATHS.projects, libraryRoot: APP_PATHS.libraries, logLevel: 'info', logFilePath: path.join(APP_PATHS.logs, 'softplc.log'), httpPort: Number(process.env.PORT || 3002), telemetryIntervalMs: 250, wsWatchdogMs: 15000, backupEnabled: true, backupIntervalMinutes: 60, backupRetention: 24, backupRoot: APP_PATHS.backups, pluginRoot: APP_PATHS.plugins, portableMode: APP_PATHS.portable };
 }
 function readSystemSettings() {
     const defaults = defaultSystemSettings();
@@ -52,7 +52,7 @@ function readSystemSettings() {
 function writeSystemSettings(input) {
     const old = readSystemSettings();
     const next = { ...old };
-    for (const key of ['tccPath', 'iec2cPath', 'matiecLibPath', 'projectsRoot', 'libraryRoot', 'logFilePath', 'backupRoot']) {
+    for (const key of ['tccPath', 'iec2cPath', 'matiecLibPath', 'projectsRoot', 'libraryRoot', 'logFilePath', 'backupRoot', 'pluginRoot']) {
         if (input[key] !== undefined) {
             const value = String(input[key] || '').trim();
             if (!value) throw new Error(`Не задан путь ${key}`);
@@ -81,6 +81,7 @@ function writeSystemSettings(input) {
     fs.mkdirSync(next.projectsRoot, { recursive: true });
     fs.mkdirSync(next.libraryRoot, { recursive: true });
     fs.mkdirSync(next.backupRoot, { recursive: true });
+    fs.mkdirSync(next.pluginRoot, { recursive: true });
     storage.writeJson(SYSTEM_SETTINGS_PATH, next);
     return next;
 }
@@ -448,14 +449,20 @@ function applyForcedVarsToBridge() {
 }
 
 const modbus = new ModbusFieldBus(engine, { port: 5020 });
-const pluginHost = new PluginHost({ rootDir: APP_PATHS.appRoot });
-const pluginConfig = pluginHost.loadConfig();
-const ioManager = new IoManager({ engine, pluginHost, channels: pluginConfig.channels, mappings: pluginConfig.mappings });
-let pluginStatus = { state: 'not_started' };
-pluginHost.on('data', items => ioManager.handlePluginData(items));
-pluginHost.on('status', status => { pluginStatus = status; console.log('[PluginHost]', status); });
-pluginHost.on('log', entry => console.log(`[Plugin:${entry.level || 'info'}]`, entry.message));
-pluginHost.on('procinfo', info => console.log('[Plugin:procinfo]', info));
+const pluginManager = new PluginManager({
+    appRoot: APP_PATHS.appRoot,
+    pluginDir: startupSettings.pluginRoot,
+    configDir: APP_PATHS.pluginConfigs,
+    runtimePath: path.join(APP_PATHS.appRoot, 'runtime', process.platform === 'win32' ? 'node.exe' : 'node')
+});
+const IO_MAPPINGS_PATH = path.join(APP_PATHS.configRoot, 'io-mappings.json');
+let pluginMappings = storage.readJson(IO_MAPPINGS_PATH, { mappings: [] }).mappings || [];
+const ioManager = new IoManager({ engine, pluginHost: pluginManager, channels: pluginManager.getChannels(), mappings: pluginMappings });
+let pluginStatus = { state: 'not_started', plugins: [] };
+pluginManager.on('data', packet => ioManager.handlePluginData(packet.items));
+pluginManager.on('channels', channels => ioManager.setChannels(channels));
+pluginManager.on('status', status => { pluginStatus = { state: 'managed', plugins: pluginManager.list(), lastChange: status }; console.log('[PluginManager]', status); });
+pluginManager.on('log', entry => console.log(`[Plugin:${entry.level || 'info'}:${entry.pluginId || 'host'}]`, entry.message));
 
 function readBodyBuffer(req) {
     return new Promise((resolve, reject) => {
@@ -466,8 +473,9 @@ function readBodyBuffer(req) {
     });
 }
 
-async function readJson(req) {
+async function readJson(req, maxBytes = 16 * 1024 * 1024) {
     const buf = await readBodyBuffer(req);
+    if (buf.length > maxBytes) throw new Error(`Request body exceeds ${maxBytes} bytes`);
     return buf.length ? JSON.parse(buf.toString('utf8')) : {};
 }
 
@@ -771,16 +779,15 @@ const server = http.createServer(async (req, res) => {
         }
 
         if (req.method === 'GET' && url.pathname === '/api/io-mappings') {
-            return sendJson(res, 200, { ok: true, mappings: pluginConfig.mappings, status: ioManager.getMappingStatus(), variables: (engine.meta && engine.meta.variableRegistry) || [], channels: pluginConfig.channels || [] });
+            return sendJson(res, 200, { ok: true, mappings: pluginMappings, status: ioManager.getMappingStatus(), variables: (engine.meta && engine.meta.variableRegistry) || [], channels: pluginManager.refreshCatalog() });
         }
         if (req.method === 'POST' && url.pathname === '/api/io-mappings') {
             const body = await readJson(req);
             if (!Array.isArray(body.mappings)) return sendJson(res, 400, { ok: false, error: 'mappings must be an array' });
             try {
-                pluginConfig.mappings = body.mappings;
-                fs.mkdirSync(path.dirname(pluginHost.configPath), { recursive: true });
-                fs.writeFileSync(pluginHost.configPath, JSON.stringify(pluginConfig, null, 2) + '\n', 'utf8');
-                ioManager.setMappings(pluginConfig.mappings);
+                pluginMappings = body.mappings;
+                storage.writeJson(IO_MAPPINGS_PATH, { mappings: pluginMappings });
+                ioManager.setMappings(pluginMappings);
                 broadcastState();
                 return sendJson(res, 200, { ok: true, status: ioManager.getMappingStatus() });
             } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
@@ -792,13 +799,36 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 200, { ok: true, plant: modbus.plant });
         }
 
+        if (req.method === 'GET' && url.pathname === '/api/plugins') {
+            return sendJson(res, 200, { ok: true, pluginRoot: startupSettings.pluginRoot, plugins: pluginManager.list(), channels: pluginManager.refreshCatalog() });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/plugins/install') {
+            try {
+                const body = await readJson(req, 70 * 1024 * 1024);
+                const installed = await pluginManager.installArchive(body.archiveBase64);
+                return sendJson(res, 201, { ok: true, plugin: installed, plugins: pluginManager.list() });
+            } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
+        }
+        const pluginActionMatch = url.pathname.match(/^\/api\/plugins\/([a-z0-9][a-z0-9._-]{1,63})\/(enable|disable|restart|uninstall|command)$/);
+        if (req.method === 'POST' && pluginActionMatch) {
+            const [, pluginId, action] = pluginActionMatch;
+            try {
+                if (action === 'enable' || action === 'disable') await pluginManager.setEnabled(pluginId, action === 'enable');
+                else if (action === 'restart') { await pluginManager.stopPlugin(pluginId); await pluginManager.startPlugin(pluginId); }
+                else if (action === 'uninstall') await pluginManager.uninstall(pluginId);
+                else { const body = await readJson(req); const sent = pluginManager.sendCommand(pluginId, String(body.command || ''), body.payload || {}, body.requestId); if (!sent) throw new Error('Plugin process is not connected'); }
+                ioManager.setChannels(pluginManager.refreshCatalog());
+                return sendJson(res, 200, { ok: true, plugins: pluginManager.list(), channels: pluginManager.getChannels() });
+            } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
+        }
+
         if (req.method === 'GET' && url.pathname === '/api/system-settings') {
             return sendJson(res, 200, { ok: true, settings: readSystemSettings() });
         }
         if (req.method === 'GET' && url.pathname === '/api/system-settings/diagnostics') {
             const st = readSystemSettings();
             const check = (p, executable=false) => { try { const stat=fs.statSync(p); return { path:p, exists:true, isDirectory:stat.isDirectory(), executable:!executable || (process.platform==='win32' ? /\.(exe|bat|cmd)$/i.test(p) : fs.accessSync(p, fs.constants.X_OK) === undefined) }; } catch(e) { return { path:p, exists:false, executable:false, error:e.code||e.message }; } };
-            return sendJson(res, 200, { ok:true, diagnostics:{ tcc:check(st.tccPath,true), iec2c:check(st.iec2cPath,true), matiecLib:check(st.matiecLibPath), projectsRoot:check(st.projectsRoot), libraryRoot:check(st.libraryRoot), backupRoot:check(st.backupRoot) } });
+            return sendJson(res, 200, { ok:true, diagnostics:{ tcc:check(st.tccPath,true), iec2c:check(st.iec2cPath,true), matiecLib:check(st.matiecLibPath), projectsRoot:check(st.projectsRoot), libraryRoot:check(st.libraryRoot), backupRoot:check(st.backupRoot), pluginRoot:check(st.pluginRoot) } });
         }
         if (req.method === 'POST' && url.pathname === '/api/system-settings') {
             try {
@@ -808,12 +838,13 @@ const server = http.createServer(async (req, res) => {
                 engine.matiecLib = settings.matiecLibPath;
                 const portChanged = Number(settings.httpPort) !== Number(PORT);
                 const projectsRootChanged = path.resolve(settings.projectsRoot) !== path.resolve(PROJECTS_DIR);
+                const pluginRootChanged = path.resolve(settings.pluginRoot) !== path.resolve(startupSettings.pluginRoot);
                 LIBRARIES_DIR = settings.libraryRoot;
                 if (!projectsRootChanged) PROJECTS_DIR = settings.projectsRoot;
                 if (!portChanged) PORT = Number(settings.httpPort);
                 applySystemIntervals(settings); configureFileLogging(settings);
-                const restartRequired = portChanged || projectsRootChanged;
-                return sendJson(res, 200, { ok: true, settings, restartRequired, restartReason: restartRequired ? 'Изменение порта или каталога проектов вступит в силу после перезапуска сервера.' : '' });
+                const restartRequired = portChanged || projectsRootChanged || pluginRootChanged;
+                return sendJson(res, 200, { ok: true, settings, restartRequired, restartReason: restartRequired ? 'Изменение порта, каталогов проектов или плагинов вступит в силу после перезапуска сервера.' : '' });
             } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
         }
         if (req.method === 'GET' && url.pathname === '/api/library/user') {
@@ -1098,8 +1129,8 @@ function configureFileLogging(settings = readSystemSettings()) {
         console.warn(`[SoftPLC] Стартовый проект "${activeProject}" ожидает компиляции в Web-IDE:`, err.message);
     }
     modbus.start();
-    try { await pluginHost.start(); }
-    catch (err) { pluginStatus = { state: 'start_error', message: err.message }; console.error('[PluginHost] Start failed:', err); }
+    try { await pluginManager.startAll(); ioManager.setChannels(pluginManager.refreshCatalog()); pluginStatus = { state: 'managed', plugins: pluginManager.list() }; }
+    catch (err) { pluginStatus = { state: 'start_error', message: err.message }; console.error('[PluginManager] Start failed:', err); }
     watchPlcCycles();
     const settings = readSystemSettings(); configureFileLogging(settings); applySystemIntervals(settings);
     server.listen(Number(settings.httpPort || PORT), () => {
@@ -1119,7 +1150,7 @@ function configureFileLogging(settings = readSystemSettings()) {
 
 async function shutdown(signal) {
     console.log(`[SoftPLC] ${signal}: shutting down services...`);
-    try { await pluginHost.stop(); } catch (err) { console.error('[PluginHost] Stop failed:', err.message); }
+    try { await pluginManager.stopAll(); } catch (err) { console.error('[PluginManager] Stop failed:', err.message); }
     try { if (engine.isRunning) engine.stop(); } catch (err) { console.error('[SoftPLC] Stop failed:', err.message); }
     try { modbus.stop(); } catch (_) {}
     server.close(() => process.exit(0));

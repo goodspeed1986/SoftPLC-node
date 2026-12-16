@@ -10,7 +10,6 @@ const required = [
   executable,
   path.join(root, 'runtime', win ? 'node.exe' : 'node'),
   path.join(root, 'public', 'index.html'),
-  path.join(root, 'plugins', 'modbus', 'config.json'),
   path.join(root, 'node_modules', 'koffi'),
   path.join(root, 'toolchain', target, win ? 'iec2c.exe' : 'iec2c'),
   path.join(root, 'toolchain', target, win ? 'tcc.exe' : 'tcc'),
@@ -27,4 +26,5 @@ if (!stat.isFile() || stat.size < 1024 * 1024) throw new Error('Embedded applica
 const sourceFiles = ['server.js', 'launcher.js', 'backend'];
 const leaked = sourceFiles.filter(file => fs.existsSync(path.join(root, file)));
 if (leaked.length) throw new Error(`Unbundled application source files found in package: ${leaked.join(', ')}`);
-console.log(`Standalone SEA package ${target} validated (${required.length} required entries).`);
+if (fs.existsSync(path.join(root, 'plugins'))) throw new Error('Plugin packages must not be bundled inside the SoftPLC application.');
+console.log(`Standalone SEA package ${target} validated (${required.length} required entries; no bundled plugins).`);

@@ -1,0 +1,13 @@
+{
+  "id": "example.simulator",
+  "name": "Example Simulator",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "index.js",
+  "enabled": false,
+  "channels": [
+    { "id": "temperature", "title": "Temperature", "vartype": "REAL", "direction": "input" },
+    { "id": "pump_run", "title": "Pump running", "vartype": "BOOL", "direction": "output" }
+  ],
+  "defaultConfig": { "periodMs": 500 }
+}

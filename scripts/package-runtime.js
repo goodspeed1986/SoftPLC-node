@@ -14,7 +14,7 @@ if (!nodeBinary || !fs.existsSync(nodeBinary)) {
 }
 const include = [
     'server.js', 'launcher.js', 'backend',
-    'public', 'plugins', 'node_modules', 'toolchain', 'libraries/standard', 'licenses',
+    'public', 'node_modules', 'toolchain', 'libraries/standard', 'licenses',
     'README.md', 'LICENSE', 'package.json'
 ];
 fs.rmSync(out, { recursive: true, force: true });

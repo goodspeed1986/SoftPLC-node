@@ -48,6 +48,12 @@ class IoManager {
         this._validateMappings();
     }
 
+    setChannels(channels) {
+        this.channels = new Map((Array.isArray(channels) ? channels : []).map(channel => [String(channel.id), channel]));
+        this._validateMappings();
+        return this.getMappingStatus();
+    }
+
     _mappingKey(mapping) { return `${mapping.channelId}:${mapping.variable}:${String(mapping.direction || '').toLowerCase()}`; }
 
     setMappings(mappings) {
