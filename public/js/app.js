@@ -12,6 +12,7 @@ import { updateRuntimeControls } from './online/telemetry.js';
 import { renderTaskControls as renderTaskControlsModule } from './tasks/tasks.js';
 import { renderPluginChannels as renderPluginChannelsModule } from './plugins/plugins.js';
 import { renderIoMappings as renderIoMappingsModule } from './plugins/io-mapping.js';
+import { openIntraConfigurator, closeIntraConfigurator, saveIntraConfigurator, bindIntraConfigurator } from './plugins/intrascada-configurator.js';
 import { createTreeNodeMarkup } from './tree/tree.js';
 import { placeTreeContextMenu } from './tree/context-menu.js';
 import { isValidIpv4 } from './controller/controller.js';
@@ -596,7 +597,8 @@ async function refreshPluginManager(){
   }catch(e){box.textContent='Plugin Manager: '+e.message}
 }
 async function pluginAction(id,action){if(action==='uninstall'&&!confirm(`Удалить экземпляр/пакет ${id}?`))return;const r=await apiFetch(`/api/plugins/${encodeURIComponent(id)}/${action}`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}),d=await r.json();if(!d.ok)return alert(d.error||'Plugin action failed');await refreshPluginManager();await refreshIoMappings()}
-async function configurePlugin(id){try{const r=await apiFetch(`/api/plugins/${encodeURIComponent(id)}/config`),d=await r.json();if(!d.ok)throw Error(d.error||'Не удалось получить настройки');const paramHints=(d.parameterSchema||[]).map(x=>`${x.name} [${x.type||'string'}] — ${x.note||''}`).join('\n');const paramsText=prompt('Параметры экземпляра IntraSCADA (JSON). Поля схемы:\n'+paramHints,JSON.stringify(d.config.params||{},null,2));if(paramsText===null)return;const params=JSON.parse(paramsText);const channelHints=(d.channelSchema||[]).map(x=>`${x.name} [${x.type||'string'}] — ${x.note||''}`).join('\n');const channelsText=prompt('Каналы IntraSCADA (JSON-массив). Поля схемы:\n'+channelHints,JSON.stringify(d.config.channels||[],null,2));if(channelsText===null)return;const channels=JSON.parse(channelsText);if(!Array.isArray(channels))throw Error('Каналы должны быть JSON-массивом');const saved=await apiFetch(`/api/plugins/${encodeURIComponent(id)}/config`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({params,channels})});const result=await saved.json();if(!result.ok)throw Error(result.error||'Ошибка сохранения');await refreshPluginManager();await refreshIoMappings();logMsg(`Конфигурация ${id} сохранена. Экземпляр перезапущен, если был включён.`,'#42d392')}catch(e){alert('Настройка плагина: '+e.message)}}
+async function configurePlugin(id){try{await openIntraConfigurator(id,apiFetch,async()=>{await refreshPluginManager();await refreshIoMappings();logMsg(`Конфигурация ${id} сохранена.`,'#42d392')})}catch(e){alert('Настройка плагина: '+e.message)}}
+async function saveIntraPluginConfig(){try{await saveIntraConfigurator()}catch(e){alert('Сохранение конфигурации: '+e.message)}}
 async function createPluginInstance(packageId){const r=await apiFetch(`/api/plugins/${encodeURIComponent(packageId)}/instances`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}),d=await r.json();if(!d.ok)return alert(d.error||'Не удалось создать экземпляр');await refreshPluginManager();await refreshIoMappings();logMsg(`Создан экземпляр ${d.instance.id}. Настройте его параметры и каналы.`,'#42d392')}
 async function installPluginPackage(){const file=$('plugin-package-file')?.files?.[0];if(!file)return alert('Выберите ZIP-пакет плагина');if(file.size>45*1024*1024)return alert('Размер пакета превышает 45 МБ');const base64=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]||'');reader.onerror=()=>reject(reader.error||new Error('Не удалось прочитать файл'));reader.readAsDataURL(file)});const r=await apiFetch('/api/plugins/install',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({archiveBase64:base64})}),d=await r.json();if(!d.ok)return alert(d.error||'Установка плагина не удалась');$('plugin-package-file').value='';await refreshPluginManager();await refreshIoMappings();logMsg(`Плагин ${d.plugin.name} установлен как ${d.plugin.apiType==='intrascada'?'IntraSCADA Plugin API':'SoftPLC Plugin API'}. Настройте и включите экземпляр.`,'#42d392')}
 
@@ -625,11 +627,12 @@ bindEditorEvents({$,handleEditorKeydown,markProjectDirty,saveCurrentToMemory,ren
 
 wsTransport=startWebSocket({onMessage:handleRuntimeMessage});
 bindWorkspaceTabEvents();
+bindIntraConfigurator();
 
 Object.assign(window,{
   closeWorkspaceTab,renderWorkspaceTabs,selectProject,createProject,exportProjectZip,importProjectZip,setEditorMode,deleteCurrentFile,compileAndReload,
   switchRightTab,runtimeAction,runtimeToggle,sysAction,saveIoMappings,addIoMapping,selectTreeNode,openTreeMenu,runTreeMenuAction,
-  hideTreeMenu,createTreeObject,saveControllerConfig,bindWorkspaceTaskProgram,openSystemSettings,closeSystemSettings,saveSystemSettings,beginLibraryInsert,closeLibraryNameDialog,confirmLibraryInsert,createUserLibraryFb,editUserLibraryFb,deleteUserLibraryFb,refreshIoMappings,refreshPluginManager,pluginAction,installPluginPackage,toggleRuntimeExpansion,  selectConfiguredTask,addConfiguredTask,deleteConfiguredTask,addTaskCall,changeTaskCall,removeTaskCall,moveTaskCall,removeSelectedTaskCall,moveSelectedTaskCall,openTaskCallPou,saveTaskConfiguration,
+  hideTreeMenu,createTreeObject,saveControllerConfig,bindWorkspaceTaskProgram,openSystemSettings,closeSystemSettings,saveSystemSettings,beginLibraryInsert,closeLibraryNameDialog,confirmLibraryInsert,createUserLibraryFb,editUserLibraryFb,deleteUserLibraryFb,refreshIoMappings,refreshPluginManager,pluginAction,installPluginPackage,configurePlugin,closeIntraConfigurator,saveIntraPluginConfig,toggleRuntimeExpansion,  selectConfiguredTask,addConfiguredTask,deleteConfiguredTask,addTaskCall,changeTaskCall,removeTaskCall,moveTaskCall,removeSelectedTaskCall,moveSelectedTaskCall,openTaskCallPou,saveTaskConfiguration,
   forceVar,writeVar,createPou,createGvl,bindExistingPrg,deleteProject,selectFile
 });
 

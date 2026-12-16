@@ -215,3 +215,11 @@ MIT
 
 Подробности: [`docs/plugins/INTRASCADA_COMPATIBILITY.md`](docs/plugins/INTRASCADA_COMPATIBILITY.md).
 
+
+## IntraSCADA v5 plugin configuration UI
+
+SoftPLC uses the **IntraSCADA Plugin API** to run existing IntraSCADA extensions rather than requiring drivers to be rewritten for a SoftPLC-specific plugin API. For v5 packages, the Plugin Manager reads the plugin's `manifest.json`, `.ih` shortcut, plugin schema JSON, and the UI definition files `v5/formPluginCommon.json`, `v5/channelform.json`, and `v5/channelfolder.json`.
+
+The IntraSCADA configuration window provides the plugin parameter editor, hierarchical channel/folder editor, channel table, and dedicated debugger/journal/plugin-log tabs. Form layout and controls are generated from the JSON definitions (`grid`, `type`, `data`, `default`, `visible`, `hide`, and field order); Russian labels are resolved from `locale/ru.json` when available. Channel folders and node folders remain in the plugin configuration tree but are not published as process-image I/O channels. Only actual channels are exposed to I/O Mapping.
+
+The supported API contract is the IntraSCADA Plugin API compatibility layer described above. This does not claim to emulate the complete IntraSCADA application (historian, visualization runtime, device database, or unrelated platform services).

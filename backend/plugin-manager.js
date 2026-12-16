@@ -57,6 +57,16 @@ function readIntraPackage(dir, folderName) {
     if (folderName && folderName !== id) throw new Error(`IntraSCADA package directory '${folderName}' must match .ih id '${id}'`);
     const schemaFile = path.join(dir, `${id}.json`);
     const schema = fs.existsSync(schemaFile) ? safeJson(schemaFile, {}) : {};
+    // IntraSCADA v5 ships UI definitions separately from the channel/parameter schema.
+    // Keep these JSON files intact and expose them to the generic SoftPLC form renderer.
+    const uiDir = ['v5', 'v4', 'v3', ''].map(v => path.join(dir, v)).find(candidate =>
+        ['formPluginCommon.json', 'channelform.json', 'channelfolder.json'].some(name => fs.existsSync(path.join(candidate, name)))
+    ) || dir;
+    const forms = {};
+    for (const [key, file] of Object.entries({ formPluginCommon: 'formPluginCommon.json', channelform: 'channelform.json', channelfolder: 'channelfolder.json' })) {
+        const full = path.join(uiDir, file); if (fs.existsSync(full)) forms[key] = safeJson(full, {});
+    }
+    const locale = safeJson(path.join(dir, 'locale', 'ru.json'), {});
     const module = platformModule(manifest.module || 'index.js');
     const spawnMode = Number(manifest.spawn) === 1;
     const commandModule = spawnMode && Boolean(manifest.run) && !module.includes('/') && !module.includes('\\') && !fs.existsSync(path.resolve(dir, module));
@@ -74,7 +84,7 @@ function readIntraPackage(dir, folderName) {
     }
     const version = String(shortcut.version || manifest.version || 'unknown');
     return {
-        id, name: String(schema.name || manifest.name || id), version,
+        id, name: String(schema.name || manifest.name || id), version, forms, locale,
         description: String(shortcut.description || schema.description || manifest.description || ''),
         apiType: 'intrascada', manifest, shortcut, schema, dir, module,
         entry, commandModule, spawn: spawnMode,
@@ -98,6 +108,15 @@ function defaultIntraChannels(pkg) {
     if (channel.r === undefined) channel.r = 1;
     return [channel];
 }
+function defaultIntraParams(pkg, instanceId) {
+    const formDefaults = {};
+    for (const group of pkg.forms?.formPluginCommon?.grid || []) {
+        for (const field of pkg.forms.formPluginCommon[group.id] || []) {
+            if (field?.prop && field.default !== undefined) formDefaults[field.prop] = field.default;
+        }
+    }
+    return { ...formDefaults, ...defaultParamValues(pkg.schema), id: instanceId, name: pkg.name };
+}
 function normalizeIntraChannels(channels) {
     if (!Array.isArray(channels)) return [];
     const seen = new Set();
@@ -108,6 +127,11 @@ function normalizeIntraChannels(channels) {
         seen.add(id); item.id = id; item.chan = item.chan || id;
         return item;
     });
+}
+function isIntraFolderRecord(channel) {
+    if (!channel || typeof channel !== 'object') return false;
+    if (channel.foldertype === 'node' || channel.foldertype === 'folder') return true;
+    return !channel.foldertype && channel.txt !== undefined && channel.vartype === undefined && channel.address === undefined && channel.r === undefined && channel.w === undefined;
 }
 function channelType(channel) {
     const raw = String(channel.vartype || channel.wvartype || '').toUpperCase();
@@ -138,8 +162,9 @@ class PluginManager extends EventEmitter {
     }
     _readIntraConfig(instanceId, pkg) {
         const saved = safeJson(this._configPath(instanceId), null);
-        if (saved && saved.packageId === pkg.id) return { enabled: false, autoRestart: true, maxRestarts: 5, params: defaultParamValues(pkg.schema), channels: defaultIntraChannels(pkg), ...saved };
-        return { enabled: false, autoRestart: true, maxRestarts: 5, packageId: pkg.id, params: defaultParamValues(pkg.schema), channels: defaultIntraChannels(pkg) };
+        const defaults = { enabled: false, autoRestart: true, maxRestarts: 5, packageId: pkg.id, params: defaultIntraParams(pkg, instanceId), channels: defaultIntraChannels(pkg) };
+        if (saved && saved.packageId === pkg.id) return { ...defaults, ...saved, params: { ...defaults.params, ...(saved.params || {} ) } };
+        return defaults;
     }
     _intraPackages() {
         const result = [];
@@ -202,7 +227,7 @@ class PluginManager extends EventEmitter {
         return result;
     }
     _exposeIntraChannels(instanceId, channels) {
-        return normalizeIntraChannels(channels).map(channel => ({ ...channel, localId: String(channel.id), id: `${instanceId}:${String(channel.id)}`, pluginId: instanceId, title: channel.title || channel.chan || channel.desc || channel.id, vartype: channelType(channel), sourceType: channel.vartype || channel.wvartype || '', direction: Number(channel.r) === 1 ? 'input' : 'output', apiType: 'intrascada' }));
+        return normalizeIntraChannels(channels).filter(channel => !isIntraFolderRecord(channel)).map(channel => ({ ...channel, localId: String(channel.id), id: `${instanceId}:${String(channel.id)}`, pluginId: instanceId, title: channel.title || channel.chan || channel.desc || channel.id, vartype: channelType(channel), sourceType: channel.vartype || channel.wvartype || '', direction: Number(channel.r) === 1 ? 'input' : 'output', apiType: 'intrascada' }));
     }
     refreshCatalog() {
         for (const item of this.discover()) {
@@ -401,7 +426,7 @@ class PluginManager extends EventEmitter {
         const soft = this.discover().find(x => x.apiType === 'softplc' && x.manifest?.id === id);
         if (soft && !soft.error) return { id, apiType: 'softplc', config: this._readConfig(id, soft.manifest), parameterSchema: [], channelSchema: [] };
         const instance = this._findIntraInstance(id); if (!instance) throw new Error(`Plugin instance '${id}' is not installed`);
-        return { id, packageId: instance.pkg.id, apiType: 'intrascada', config: instance.config, parameterSchema: instance.pkg.schema.params || [], channelSchema: instance.pkg.schema.chpattern || [], channelDefault: instance.pkg.manifest.default_channel || instance.pkg.schema.chdefault || {} };
+        return { id, packageId: instance.pkg.id, name: instance.pkg.name, apiType: 'intrascada', config: instance.config, parameterSchema: instance.pkg.schema.params || [], channelSchema: instance.pkg.schema.chpattern || [], channelDefault: instance.pkg.manifest.default_channel || instance.pkg.schema.chdefault || {}, nodeFolderDefault: instance.pkg.manifest.default_channel_node_folder || { foldertype: 'node', chan: '$NewNode', unitid: 1 }, forms: instance.pkg.forms || {}, locale: instance.pkg.locale || {} };
     }
     async savePluginConfig(id, patch) {
         if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('Plugin config must be an object');
@@ -420,7 +445,7 @@ class PluginManager extends EventEmitter {
         const existing = new Set(this._instanceConfigs().map(x => x.id));
         let id = pkg.single ? packageId : `${packageId}1`, n = 1;
         while (existing.has(id)) id = `${packageId}${++n}`;
-        const config = { packageId, enabled: false, autoRestart: true, maxRestarts: 5, params: defaultParamValues(pkg.schema), channels: defaultIntraChannels(pkg) };
+        const config = { packageId, enabled: false, autoRestart: true, maxRestarts: 5, params: defaultIntraParams(pkg, id), channels: defaultIntraChannels(pkg) };
         this._writeConfig(id, config); this.refreshCatalog(); return this.list().find(x => x.id === id);
     }
     async uninstall(id) {
@@ -493,7 +518,7 @@ class PluginManager extends EventEmitter {
                 const installedPkg = readIntraPackage(destination, pkg.id);
                 let instanceId = installedPkg.single ? installedPkg.id : `${installedPkg.id}1`, n = 1;
                 while (fs.existsSync(this._configPath(instanceId))) instanceId = `${installedPkg.id}${++n}`;
-                this._writeConfig(instanceId, { packageId: installedPkg.id, enabled: false, autoRestart: true, maxRestarts: 5, params: defaultParamValues(installedPkg.schema), channels: defaultIntraChannels(installedPkg) });
+                this._writeConfig(instanceId, { packageId: installedPkg.id, enabled: false, autoRestart: true, maxRestarts: 5, params: defaultIntraParams(installedPkg, instanceId), channels: defaultIntraChannels(installedPkg) });
                 result = { id: instanceId, packageId: installedPkg.id, name: installedPkg.name, version: installedPkg.version, apiType: 'intrascada', state: 'installed', enabled: false, note: 'IntraSCADA Plugin API compatible package' };
             }
             this.refreshCatalog(); return result;
