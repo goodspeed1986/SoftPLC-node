@@ -22,7 +22,23 @@ function fieldControl(field,value,path,scope){
   if(type==='button')return `<button type="button" class="isc-form-button" data-command="${esc(field.command||'')}" data-param="${esc(field.param||'')}">${esc(title)}</button>`;
   const id=`isc-field-${esc(path)}`, name=esc(path); let control='';
   if(type==='cb'||type==='checkbox') control=`<input id="${id}" data-bind="${name}" type="checkbox" ${value?'checked':''}>`;
-  else if(type==='droplist'||type==='select') {const options=(field.data||[]).filter(o=>!o.hide||!evaluate(o.hide,scope)).map(o=>`<option value="${esc(o.id)}" ${(String(value??field.default??'')===String(o.id))?'selected':''}>${esc(o.title||o.name||o.id)}</option>`).join('');control=`<select id="${id}" data-bind="${name}">${options}</select>`;}
+  else if(type==='droplist'||type==='select') {
+    // IntraSCADA v5 schemas use several representations for `data`:
+    // array of {id,title}, object maps, and sometimes a scalar/string.
+    // Normalize them before rendering instead of assuming Array#filter exists.
+    const raw=field.data;
+    let entries=[];
+    if(Array.isArray(raw)) entries=raw;
+    else if(raw && typeof raw==='object') entries=Object.entries(raw).map(([key,item])=>
+      item && typeof item==='object' ? ({id:item.id??key,title:item.title??item.name??item.label??key,...item}) : ({id:key,title:String(item??key)}));
+    else if(typeof raw==='string' && raw.trim()) entries=raw.split(/[;,|]/).map(x=>x.trim()).filter(Boolean).map(x=>({id:x,title:x}));
+    const options=entries.filter(o=>o && typeof o==='object' && (!o.hide||!evaluate(o.hide,scope))).map(o=>{
+      const optionId=o.id??o.value??o.key??'';
+      const optionTitle=o.title??o.name??o.label??optionId;
+      return `<option value="${esc(optionId)}" ${(String(value??field.default??'')===String(optionId))?'selected':''}>${esc(optionTitle)}</option>`;
+    }).join('');
+    control=`<select id="${id}" data-bind="${name}">${options}</select>`;
+  }
   else if(type==='textarea')control=`<textarea id="${id}" data-bind="${name}" rows="3">${esc(value??field.default??'')}</textarea>`;
   else {const inputType=type==='number'?'number':'text';control=`<input id="${id}" data-bind="${name}" type="${inputType}" value="${esc(value??field.default??'')}" ${field.min!==undefined?`min="${esc(field.min)}"`:''} ${field.max!==undefined?`max="${esc(field.max)}"`:''} ${path==='params.id'?'readonly':''}>`;}
   return `<label class="isc-field"><span>${esc(title)}</span>${control}</label>`;

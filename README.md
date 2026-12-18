@@ -241,3 +241,8 @@ The supported API contract is the IntraSCADA Plugin API compatibility layer desc
 2. **Каналы** — список каналов, папок и узлов и форма выбранного элемента строятся по `v5/channelform.json` и `v5/channelfolder.json`. Каналы можно добавлять в корень, объединять в папки и размещать внутри узлов; для дочерних каналов учитываются общие поля узла из `share_node_folder_fields`.
 
 Лишние вкладки диагностики и отдельная таблица каналов не показываются в конфигураторе экземпляра. Общая таблица I/O Mapping остаётся в отдельной категории Plugin Channels.
+
+
+### Исправление совместимости JSON-списков IntraSCADA v5
+
+Поля `droplist`/`select` в `formCommon.json`, `channelform.json` и `channelfolder.json` могут описывать `data` не только массивом, но и объектом-словарём или строковым списком. Конфигуратор SoftPLC нормализует эти варианты в список опций перед построением HTML-формы. Это предотвращает ошибку `field.data.filter is not a function` при открытии конфигурации плагина.
