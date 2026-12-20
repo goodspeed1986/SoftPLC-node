@@ -231,6 +231,17 @@ body.theme-light .decl-line-numbers,body.theme-light .code-line-numbers{backgrou
 <div id="intra-config-modal" class="modal-backdrop" hidden><section class="isc-dialog"><header class="isc-dialog-head"><div><strong id="intra-config-title">IntraSCADA Plugin</strong><small>Совместимый интерфейс конфигурации IntraSCADA v5</small></div><button onclick="closeIntraConfigurator()" aria-label="Закрыть">✕</button></header><nav class="isc-tabs"><button data-isc-tab="params" class="active">Общие настройки</button><button data-isc-tab="channels">Каналы</button><button data-isc-tab="table" hidden>Таблица каналов</button><button data-isc-tab="debug" hidden>Отладчик</button><button data-isc-tab="journal" hidden>Журнал</button><button data-isc-tab="log" hidden>Лог плагина</button><span class="isc-tabs-spacer"></span><button class="primary" onclick="saveIntraPluginConfig()">СОХРАНИТЬ</button></nav><main class="isc-dialog-body"><section class="isc-tab-page" data-page="params" id="isc-params-host"></section><section class="isc-tab-page" data-page="channels" hidden><div class="isc-channel-layout"><aside class="isc-channel-sidebar"><div class="isc-panel-title">Channels</div><div id="isc-channel-tree" class="isc-channel-tree"></div><div class="isc-tree-actions"><button data-add-folder>+ Папка</button><button data-add-node>+ Узел</button><button data-add-channel>+ Канал</button><button class="danger" data-delete-channel>Удалить</button></div></aside><section id="isc-properties" class="isc-properties"></section></div></section><section class="isc-tab-page" data-page="table" hidden><div class="isc-table-scroll"><table class="workspace-table"><thead><tr><th>Канал</th><th>Описание</th><th>Тип</th><th>Адрес</th><th>Направление</th></tr></thead><tbody id="isc-channel-table"></tbody></table></div></section><section class="isc-tab-page" data-page="debug" hidden><div class="isc-empty">Отладочная информация будет отображаться по мере поступления сообщений плагина.</div></section><section class="isc-tab-page" data-page="journal" hidden><div class="isc-empty">Журнал событий экземпляра плагина.</div></section><section class="isc-tab-page" data-page="log" hidden><div class="isc-empty">Вывод stdout/stderr и сообщения Plugin API.</div></section></main></section></div>
 <script type="module" src="/js/app.js"></script>
 <script type="module" src="/js/ui-resizers.js"></script>
+
+<style>
+#isc-channel-context-menu{position:fixed;z-index:10050;display:flex;flex-direction:column;min-width:190px;padding:4px;background:var(--panel,#20242b);border:1px solid var(--line2,#454b55);border-radius:7px;box-shadow:0 8px 28px #0005}
+#isc-channel-context-menu[hidden]{display:none}
+#isc-channel-context-menu button{border:0;background:transparent;color:var(--text);text-align:left;padding:8px 10px;border-radius:4px;cursor:pointer}
+#isc-channel-context-menu button:hover{background:var(--hover)}
+.isc-tree-item[draggable=true]{cursor:grab}
+.isc-tree-item[draggable=true]:active{cursor:grabbing}
+.tree-node[data-node-id^="folder:"].drag-over,.tree-node[data-node-id^="cat:"].drag-over{outline:1px dashed var(--accent)}
+</style>
+
 </body></html>
 
 <style>

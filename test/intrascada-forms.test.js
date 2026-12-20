@@ -52,4 +52,5 @@ test('exposes node shared fields to the instance configurator', async t => {
   const config = manager.getPluginConfig(instance.id);
   assert.equal(config.single, false);
   assert.deepEqual(config.sharedNodeFolderFields, ['r', 'parentoffset', 'unitid']);
+  assert.ok(Array.isArray(config.toolData.comports));
 });

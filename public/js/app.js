@@ -85,7 +85,7 @@ const TREE_CATEGORIES=[
 ];
 function treeNode(id,label,icon,depth=0,active=false,meta='',opts={}){
   const expandable=!!opts.expandable,expanded=!!opts.expanded;
-  return `<div class="tree-node ${active?'active':''} ${opts.extraClass||''}" data-node-id="${ioEsc(id)}" style="--tree-depth:${depth}" onclick="selectTreeNode(${ioEsc(JSON.stringify(id))})" oncontextmenu="openTreeMenu(event,${ioEsc(JSON.stringify(id))})"><span class="tree-caret ${expandable?'is-expandable':''}">${expandable?(expanded?'▾':'▸'):''}</span><span class="tree-icon">${icon}</span><span class="tree-label">${ioEsc(label)}</span>${meta?`<span class="tree-count">${ioEsc(meta)}</span>`:''}</div>`;
+  return `<div class="tree-node ${active?'active':''} ${opts.extraClass||''}" data-node-id="${ioEsc(id)}" ${opts.draggable?'draggable="true"':''} style="--tree-depth:${depth}" onclick="selectTreeNode(${ioEsc(JSON.stringify(id))})" oncontextmenu="openTreeMenu(event,${ioEsc(JSON.stringify(id))})"><span class="tree-caret ${expandable?'is-expandable':''}">${expandable?(expanded?'▾':'▸'):''}</span><span class="tree-icon">${icon}</span><span class="tree-label">${ioEsc(label)}</span>${meta?`<span class="tree-count">${ioEsc(meta)}</span>`:''}</div>`;
 }
 function categoryObjects(category){
   if(category==='tasks')return (structure.tasks||[]).map(x=>({name:x.name,id:'task:'+x.name,icon:'◷',kind:'task'}));
@@ -97,7 +97,7 @@ function categoryObjects(category){
 function renderTreeObjects(category,items,depth){
   const folders=treeFolderState.folders[category]||[],assign=treeFolderState.assignments[category]||{};
   let html='';
-  const renderItem=item=>treeNode(item.id,item.name,item.icon,depth,selectedTreeNode===item.id,'');
+  const renderItem=item=>treeNode(item.id,item.name,item.icon,depth,selectedTreeNode===item.id,'',{draggable:true,extraClass:'tree-draggable-item'});
   for(const folder of folders){
     const fid=`folder:${category}:${folder}`,expanded=expandedTreeNodes.has(fid);
     const children=items.filter(x=>assign[x.id]===folder);
@@ -131,6 +131,7 @@ function renderTree(){
       const objects=categoryObjects(c.id);
       html+=renderTreeObjects(c.id,objects,1);
       if(c.id==='prg'||c.id==='fb'||c.id==='functions'||c.id==='gvl')html+=`<button class="tree-inline-action" onclick="createTreeObject('${c.id==='prg'?'PROGRAM':c.id==='fb'?'FUNCTION_BLOCK':c.id==='functions'?'FUNCTION':'GVL'}')">＋ Создать ${c.label}</button>`;
+      if(c.id==='tasks')html+=`<button class="tree-inline-action" onclick="createTreeTask()">＋ Создать TASK</button>`;
       html+='</div>';
     }
   }
@@ -270,7 +271,7 @@ function openTreeMenu(event,nodeId){
   else if(category==='fb')addPou('FUNCTION_BLOCK','FUNCTION_BLOCK');
   else if(category==='functions')addPou('FUNCTION','FUNCTION');
   else if(category==='gvl')items.push(['＋ Создать GVL',()=>createTreeObject('GVL')]);
-  else if(category==='tasks')items.push(['Настроить задачи',()=>selectTreeNode('cat:tasks')]);
+  else if(category==='tasks'){items.push(['＋ Создать TASK',()=>createTreeTask()]);items.push(['Настроить задачи',()=>selectTreeNode('cat:tasks')]);}
   else if(category==='plugins')items.push(['Настроить каналы и I/O Mapping',()=>selectTreeNode('cat:plugins')]);
   else if(category==='library')items.push(['Открыть библиотеку IEC',()=>selectTreeNode('library:iec')]);
   else if(nodeId.startsWith('pou:')){
@@ -294,6 +295,55 @@ function openTreeMenu(event,nodeId){
 
 function runTreeMenuAction(i){let fn=window._treeMenuActions?.[i];hideTreeMenu();if(fn)fn()}
 document.addEventListener('click',e=>{if(!e.target.closest('#tree-context-menu'))hideTreeMenu()});
+async function createTreeTask(){
+  let name=prompt('Имя новой TASK:','Task_'+(((structure.tasks||[]).length)+1));
+  if(name===null)return;
+  name=String(name).trim();
+  if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)){
+    alert('Имя TASK должно начинаться с латинской буквы или _ и содержать только буквы, цифры и _.');
+    return;
+  }
+  saveCurrentToMemory();
+  try{
+    // Always use the latest server-side configuration to avoid dropping
+    // bindings added by another UI action or session.
+    const getResponse=await apiFetch('/api/tasks');
+    const current=await getResponse.json();
+    if(!getResponse.ok||!current.ok)throw new Error(current.error||'Не удалось загрузить список TASK');
+    const tasks=Array.isArray(current.tasks)?current.tasks:[];
+    if(tasks.some(t=>String(t.name).toLowerCase()===name.toLowerCase())){
+      alert(`TASK "${name}" уже существует.`);
+      return;
+    }
+    const bindings=Array.isArray(current.bindings)?current.bindings:[];
+    const newTask={name,interval:'T#20ms',priority:1,type:'Cycle',watchdogEnabled:false,watchdogTime:'T#100ms',watchdogSensitivity:1};
+    const saveResponse=await apiFetch('/api/tasks',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({tasks:[...tasks,newTask],bindings,replaceTasks:true})
+    });
+    const saved=await saveResponse.json();
+    if(!saveResponse.ok||!saved.ok)throw new Error(saved.error||'Не удалось создать TASK');
+    taskConfigData={
+      tasks:saved.tasks||[...tasks,newTask],
+      bindings:saved.bindings||bindings,
+      programs:current.programs||[]
+    };
+    structure=saved.structure||structure;
+    selectedTaskName=name;
+    markProjectDirty();
+    expandedTreeNodes.add('cat:tasks');
+    selectedTreeNode='task:'+name;
+    currentWorkspaceKind='task';
+    renderTree();
+    showObjectWorkspace('task',name);
+    renderTree();
+    logMsg(`Создана TASK ${name}. Существующие привязки PROGRAM сохранены. Требуется компиляция и загрузка проекта.`,'#42d392');
+  }catch(e){
+    alert(e.message||'Ошибка создания TASK');
+  }
+}
+
 async function createTreeObject(type){
   const labels={PROGRAM:'PROGRAM',FUNCTION_BLOCK:'FUNCTION_BLOCK',FUNCTION:'FUNCTION',GVL:'GVL'};
   if(!labels[type])return;
@@ -630,7 +680,7 @@ async function pluginAction(id,action){if(action==='uninstall'&&!confirm(`Уда
 async function configurePlugin(id){try{await openIntraConfigurator(id,apiFetch,async()=>{await refreshPluginManager();await refreshIoMappings();logMsg(`Конфигурация ${id} сохранена.`,'#42d392')})}catch(e){alert('Настройка плагина: '+e.message)}}
 async function saveIntraPluginConfig(){try{await saveIntraConfigurator()}catch(e){alert('Сохранение конфигурации: '+e.message)}}
 async function createPluginInstance(packageId){const r=await apiFetch(`/api/plugins/${encodeURIComponent(packageId)}/instances`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}),d=await r.json();if(!d.ok)return alert(d.error||'Не удалось создать экземпляр');await refreshPluginManager();await refreshIoMappings();logMsg(`Создан экземпляр ${d.instance.id}. Настройте его параметры и каналы.`,'#42d392')}
-async function installPluginPackage(){const file=$('plugin-package-file')?.files?.[0];if(!file)return alert('Выберите ZIP-пакет плагина');if(file.size>45*1024*1024)return alert('Размер пакета превышает 45 МБ');const base64=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]||'');reader.onerror=()=>reject(reader.error||new Error('Не удалось прочитать файл'));reader.readAsDataURL(file)});const r=await apiFetch('/api/plugins/install',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({archiveBase64:base64})}),d=await r.json();if(!d.ok)return alert(d.error||'Установка плагина не удалась');$('plugin-package-file').value='';await refreshPluginManager();await refreshIoMappings();logMsg(`Плагин ${d.plugin.name} установлен как ${d.plugin.apiType==='intrascada'?'IntraSCADA Plugin API':'SoftPLC Plugin API'}. Настройте и включите экземпляр.`,'#42d392')}
+async function installPluginPackage(){const file=$('plugin-package-file')?.files?.[0];if(!file)return alert('Выберите ZIP-пакет плагина');if(file.size>150*1024*1024)return alert('Размер ZIP-пакета плагина превышает 150 МБ');const base64=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]||'');reader.onerror=()=>reject(reader.error||new Error('Не удалось прочитать файл'));reader.readAsDataURL(file)});const r=await apiFetch('/api/plugins/install',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({archiveBase64:base64})}),d=await r.json();if(!d.ok)return alert(d.error||'Установка плагина не удалась');$('plugin-package-file').value='';await refreshPluginManager();await refreshIoMappings();logMsg(`Плагин ${d.plugin.name} установлен как ${d.plugin.apiType==='intrascada'?'IntraSCADA Plugin API':'SoftPLC Plugin API'}. Настройте и включите экземпляр.`,'#42d392')}
 
 async function refreshIoMappings(){try{let r=await apiFetch('/api/io-mappings'),d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||r.status);ioMappingData={mappings:d.mappings||[],channels:d.channels||[],variables:d.variables||[],status:d.status||[]};renderIoMappings();renderPluginChannels()}catch(e){$('io-mapping-status').textContent='I/O Mapping: '+e.message}}
 function addIoMapping(){let c=ioMappingData.channels[0],v=ioMappingData.variables.find(x=>x.direction==='input')||ioMappingData.variables[0];ioMappingData.mappings.push({channelId:c?String(c.id):'',variable:v?(v.fullPath||v.name):'',direction:'input',scale:1,offset:0,quality:{timeoutMs:2000,onBad:'HOLD',safeValue:0},enabled:true});renderIoMappings()}
@@ -649,6 +699,53 @@ function handleRuntimeMessage(d){
   if(Array.isArray(ioMappings)){ioMappingData.status=ioMappings;renderIoMappings()}
   if(telemetry){$('t-seq').textContent=telemetry.tickSeq??0;$('t-scan').textContent=(telemetry.lastScanUs??0)+' µs';$('t-cpu').textContent=(telemetry.cpuLoadPct??0)+'%';$('t-proc-cpu').textContent=(telemetry.processCpuPct??0)+'%';$('t-mem').textContent=((telemetry.rssBytes||0)/1048576).toFixed(1)+' MB';$('t-jit').textContent=(telemetry.lastJitterUs??0)+' µs';$('t-ovr').textContent=telemetry.overrunCount??0;$('rt-target').textContent=(telemetry.targetCycleUs??0)+' µs';$('rt-last-scan').textContent=(telemetry.lastScanUs??0)+' µs';$('rt-max-scan').textContent=(telemetry.maxScanUs??0)+' µs';$('rt-jitter').textContent=(telemetry.lastJitterUs??0)+' µs';$('rt-overruns').textContent=telemetry.overrunCount??0}
 }
+
+// Drag/drop for virtual project folders. This only changes tree-layout.json;
+// IEC source files remain in their original locations for the MatIEC pipeline.
+document.addEventListener('dragstart',e=>{
+  const node=e.target.closest('.tree-node[data-node-id]');
+  if(!node||!node.draggable)return;
+  const id=node.dataset.nodeId||'';
+  if(!/^(pou:|file:|task:|plugin:)/.test(id))return;
+  e.dataTransfer.setData('application/x-softplc-tree-item',id);
+  e.dataTransfer.effectAllowed='move';
+});
+document.addEventListener('dragover',e=>{
+  const node=e.target.closest('.tree-node[data-node-id]');
+  if(!node)return;
+  const id=node.dataset.nodeId||'';
+  if(id.startsWith('folder:')||id.startsWith('cat:')){
+    e.preventDefault();e.dataTransfer.dropEffect='move';
+    document.querySelectorAll('.tree-node.drag-over').forEach(x=>{if(x!==node)x.classList.remove('drag-over')});
+    node.classList.add('drag-over');
+  }
+});
+document.addEventListener('dragleave',e=>{
+  const node=e.target.closest('.tree-node[data-node-id]');
+  if(node&&!node.contains(e.relatedTarget))node.classList.remove('drag-over');
+});
+document.addEventListener('drop',async e=>{
+  const source=e.dataTransfer.getData('application/x-softplc-tree-item');
+  document.querySelectorAll('.tree-node.drag-over').forEach(x=>x.classList.remove('drag-over'));
+  if(!source)return;
+  const target=e.target.closest('.tree-node[data-node-id]')?.dataset.nodeId||'';
+  const categoryOf=id=>id.startsWith('pou:')?id.split(':')[1]:id.startsWith('task:')?'tasks':id.startsWith('plugin:')?'plugins':'gvl';
+  const sourceCategory=categoryOf(source);
+  if(!target.startsWith('folder:')&&!target.startsWith('cat:'))return;
+  const targetCategory=target.startsWith('folder:')?target.split(':')[1]:target.slice(4);
+  if(sourceCategory!==targetCategory)return;
+  e.preventDefault();
+  const assignments=treeFolderState.assignments[sourceCategory]||(treeFolderState.assignments[sourceCategory]={});
+  if(target.startsWith('folder:')){
+    const folderName=target.split(':').slice(2).join(':');
+    if(!(treeFolderState.folders[sourceCategory]||[]).includes(folderName))return;
+    assignments[source]=folderName;
+    expandedTreeNodes.add(target);
+  }else delete assignments[source];
+  try{await saveTreeFolderState();renderTree();}
+  catch(err){alert(err.message||'Не удалось переместить объект');}
+});
+
 document.addEventListener('dragstart',e=>{const el=e.target.closest('.library-entry,.library-tree-entry');if(!el)return;e.dataTransfer.setData('application/x-softplc-library',JSON.stringify({kind:el.dataset.libraryKind,name:el.dataset.libraryName,call:el.dataset.libraryCall||'',source:el.dataset.librarySource||''}));e.dataTransfer.effectAllowed='copy'});
 $('editor')?.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('application/x-softplc-library')){e.preventDefault();e.dataTransfer.dropEffect='copy'}});
 $('editor')?.addEventListener('drop',e=>{if(!e.dataTransfer.types.includes('application/x-softplc-library'))return;e.preventDefault();try{const x=JSON.parse(e.dataTransfer.getData('application/x-softplc-library'));const fake=document.createElement('div');Object.assign(fake.dataset,{libraryKind:x.kind,libraryName:x.name,libraryCall:x.call,librarySource:x.source,dropOffset:String($('editor').selectionStart)});beginLibraryInsert(fake)}catch(_){}});
@@ -662,7 +759,7 @@ bindIntraConfigurator();
 Object.assign(window,{
   closeWorkspaceTab,renderWorkspaceTabs,selectProject,createProject,exportProjectZip,importProjectZip,setEditorMode,deleteCurrentFile,compileAndReload,
   switchRightTab,runtimeAction,runtimeToggle,sysAction,saveIoMappings,addIoMapping,selectTreeNode,openTreeMenu,runTreeMenuAction,
-  hideTreeMenu,createTreeObject,saveControllerConfig,bindWorkspaceTaskProgram,openSystemSettings,closeSystemSettings,saveSystemSettings,beginLibraryInsert,closeLibraryNameDialog,confirmLibraryInsert,createUserLibraryFb,editUserLibraryFb,deleteUserLibraryFb,refreshIoMappings,refreshPluginManager,pluginAction,installPluginPackage,configurePlugin,closeIntraConfigurator,saveIntraPluginConfig,toggleRuntimeExpansion,  selectConfiguredTask,addConfiguredTask,deleteConfiguredTask,addTaskCall,changeTaskCall,removeTaskCall,moveTaskCall,removeSelectedTaskCall,moveSelectedTaskCall,openTaskCallPou,saveTaskConfiguration,
+  hideTreeMenu,createTreeObject,createTreeTask,saveControllerConfig,bindWorkspaceTaskProgram,openSystemSettings,closeSystemSettings,saveSystemSettings,beginLibraryInsert,closeLibraryNameDialog,confirmLibraryInsert,createUserLibraryFb,editUserLibraryFb,deleteUserLibraryFb,refreshIoMappings,refreshPluginManager,pluginAction,installPluginPackage,configurePlugin,closeIntraConfigurator,saveIntraPluginConfig,toggleRuntimeExpansion,  selectConfiguredTask,addConfiguredTask,deleteConfiguredTask,addTaskCall,changeTaskCall,removeTaskCall,moveTaskCall,removeSelectedTaskCall,moveSelectedTaskCall,openTaskCallPou,saveTaskConfiguration,
   forceVar,writeVar,createPou,createGvl,bindExistingPrg,deleteProject,selectFile
 });
 

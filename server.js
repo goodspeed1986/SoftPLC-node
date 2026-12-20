@@ -805,7 +805,7 @@ const server = http.createServer(async (req, res) => {
         }
         if (req.method === 'POST' && url.pathname === '/api/plugins/install') {
             try {
-                const body = await readJson(req, 70 * 1024 * 1024);
+                const body = await readJson(req, 210 * 1024 * 1024);
                 const installed = await pluginManager.installArchive(body.archiveBase64);
                 ioManager.setChannels(pluginManager.refreshCatalog());
                 return sendJson(res, 201, { ok: true, plugin: installed, plugins: pluginManager.list(), channels: pluginManager.getChannels() });

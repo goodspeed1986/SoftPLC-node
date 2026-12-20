@@ -75,3 +75,21 @@ test('PluginManager namespaces input channels and routes outputs to the owning p
         assert.equal(sent[0].items[0].value, 17);
     } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
 });
+
+
+test('preserves node_modules from an offline plugin archive without npm install', async t => {
+    let AdmZip;
+    try { AdmZip = require('adm-zip'); } catch (_) { t.skip('adm-zip dependency is not installed in this test environment'); return; }
+    const f = fixture();
+    try {
+        await f.manager.stopAll();
+        fs.rmSync(path.join(f.pluginDir, 'demo'), { recursive: true, force: true });
+        const zip = new AdmZip();
+        zip.addFile('offline-driver/plugin.json', Buffer.from(JSON.stringify({ id: 'offline-driver', name: 'Offline Driver', version: '1.0.0', apiVersion: API_VERSION, entry: 'index.js' })));
+        zip.addFile('offline-driver/index.js', Buffer.from('module.exports = {};'));
+        zip.addFile('offline-driver/node_modules/example/index.js', Buffer.from('module.exports = 123;'));
+        const installed = await f.manager.installArchive(zip.toBuffer().toString('base64'));
+        assert.equal(installed.id, 'offline-driver');
+        assert.equal(fs.readFileSync(path.join(f.pluginDir, 'offline-driver', 'node_modules/example/index.js'), 'utf8'), 'module.exports = 123;');
+    } finally { await f.manager.stopAll(); fs.rmSync(f.root, { recursive: true, force: true }); }
+});

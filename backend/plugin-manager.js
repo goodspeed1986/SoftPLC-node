@@ -15,6 +15,15 @@ function isInside(root, candidate) {
 function safeJson(file, fallback = {}) {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { return fallback; }
 }
+function serialPortOptions() {
+    if (process.platform === 'win32') return Array.from({ length: 32 }, (_, i) => ({ id: `COM${i + 1}`, title: `COM${i + 1}` }));
+    try {
+        return fs.readdirSync('/dev')
+            .filter(name => /^(?:tty(?:USB|ACM|AMA|S|\.|\.usb)|cu\.)/.test(name))
+            .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+            .map(name => ({ id: `/dev/${name}`, title: `/dev/${name}` }));
+    } catch (_) { return []; }
+}
 function validateManifest(manifest, pluginDir) {
     if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('plugin.json must contain an object');
     const id = String(manifest.id || '').trim();
@@ -427,7 +436,7 @@ class PluginManager extends EventEmitter {
         const soft = this.discover().find(x => x.apiType === 'softplc' && x.manifest?.id === id);
         if (soft && !soft.error) return { id, apiType: 'softplc', config: this._readConfig(id, soft.manifest), parameterSchema: [], channelSchema: [] };
         const instance = this._findIntraInstance(id); if (!instance) throw new Error(`Plugin instance '${id}' is not installed`);
-        return { id, packageId: instance.pkg.id, name: instance.pkg.name, apiType: 'intrascada', single: instance.pkg.single, sharedNodeFolderFields: instance.pkg.manifest.share_node_folder_fields || [], config: instance.config, parameterSchema: instance.pkg.schema.params || [], channelSchema: instance.pkg.schema.chpattern || [], channelDefault: instance.pkg.manifest.default_channel || instance.pkg.schema.chdefault || {}, nodeFolderDefault: instance.pkg.manifest.default_channel_node_folder || { foldertype: 'node', chan: '$NewNode', unitid: 1 }, forms: instance.pkg.forms || {}, locale: instance.pkg.locale || {} };
+        return { id, packageId: instance.pkg.id, name: instance.pkg.name, apiType: 'intrascada', single: instance.pkg.single, sharedNodeFolderFields: instance.pkg.manifest.share_node_folder_fields || [], config: instance.config, parameterSchema: instance.pkg.schema.params || [], channelSchema: instance.pkg.schema.chpattern || [], channelDefault: instance.pkg.manifest.default_channel || instance.pkg.schema.chdefault || {}, nodeFolderDefault: instance.pkg.manifest.default_channel_node_folder || { foldertype: 'node', chan: '$NewNode', unitid: 1 }, forms: instance.pkg.forms || {}, locale: instance.pkg.locale || {}, toolData: { comports: serialPortOptions(), loglevelList: [{ id: 0, title: 'Низкий' }, { id: 1, title: 'Средний' }, { id: 2, title: 'Высокий' }] } };
     }
     async savePluginConfig(id, patch) {
         if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('Plugin config must be an object');
@@ -486,21 +495,29 @@ class PluginManager extends EventEmitter {
         if (runtime.child === child) runtime.child = null; runtime.state = 'stopped'; this.emit('status', this._status(runtime));
     }
     async installArchive(base64) {
-        if (typeof base64 !== 'string' || base64.length < 16 || base64.length > 50 * 1024 * 1024) throw new Error('Invalid plugin archive payload');
+        if (typeof base64 !== 'string' || base64.length < 16 || base64.length > 200 * 1024 * 1024) throw new Error('Invalid plugin archive payload');
         const AdmZip = require('adm-zip'); const zip = new AdmZip(Buffer.from(base64, 'base64')), entries = zip.getEntries();
         const stagingRoot = path.join(this.pluginDir, `.install-${process.pid}-${Date.now()}`); fs.mkdirSync(stagingRoot, { recursive: true });
         try {
-            if (entries.length > 2000) throw new Error('Plugin archive contains too many entries (maximum 2000)');
+            if (entries.length > 50000) throw new Error('Plugin archive contains too many entries (maximum 50000)');
             let expandedBytes = 0;
             for (const entry of entries) {
                 const name = String(entry.entryName || '').replace(/\\/g, '/');
-                if (!name || name.startsWith('/') || /^[a-zA-Z]:/.test(name) || name.split('/').includes('..')) throw new Error(`Unsafe path in plugin archive: ${name}`);
+                if (!name) continue;
+                // ZIP files created on macOS commonly contain AppleDouble metadata.
+                // Ignore it so the actual package root remains unambiguous.
+                const parts = name.split('/');
+                const baseName = parts[parts.length - 1];
+                if (parts[0] === '__MACOSX' || baseName === '.DS_Store' || parts.some(part => part.startsWith('._'))) continue;
+                if (name.startsWith('/') || /^[a-zA-Z]:/.test(name) || parts.includes('..')) throw new Error(`Unsafe path in plugin archive: ${name}`);
                 const target = path.resolve(stagingRoot, name);
                 if (target !== stagingRoot && !isInside(stagingRoot, target)) throw new Error(`Unsafe path in plugin archive: ${name}`);
                 if (entry.isDirectory) fs.mkdirSync(target, { recursive: true });
-                else { const data = entry.getData(); expandedBytes += data.length; if (expandedBytes > 250 * 1024 * 1024) throw new Error('Expanded plugin package exceeds 250 MB'); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, data); }
+                else { const data = entry.getData(); expandedBytes += data.length; if (expandedBytes > 1024 * 1024 * 1024) throw new Error('Expanded plugin package exceeds 1 GB'); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, data); }
             }
             let packageRoot = stagingRoot;
+            // Do not run npm install/npm ci here. The package is installed offline,
+            // preserving every archived file including node_modules and native addons.
             const hasManifest = root => fs.existsSync(path.join(root, 'plugin.json')) || fs.existsSync(path.join(root, 'manifest.json'));
             if (!hasManifest(packageRoot)) {
                 const dirs = fs.readdirSync(stagingRoot, { withFileTypes: true }).filter(x => x.isDirectory());
