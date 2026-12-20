@@ -3,6 +3,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { buildStructuredTypeSource, scanStructuredTypes } = require('./backend/structured-types');
 const net = require('net');
 const os = require('os');
 const { execFile } = require('child_process');
@@ -299,11 +300,12 @@ function scanProjectStructure(srcDir) {
     const functionBlocks = [];
     const functions = [];
     const globalVariables = [];
+    const dataTypes = [];
     const tasks = [];
     const taskBindings = [];
 
     if (!fs.existsSync(srcDir)) {
-        return { programs, functionBlocks, functions, globalVariables, tasks, taskBindings };
+        return { programs, functionBlocks, functions, globalVariables, dataTypes, tasks, taskBindings };
     }
 
     const stFiles = fs.readdirSync(srcDir)
@@ -340,6 +342,7 @@ function scanProjectStructure(srcDir) {
         if (isGvl) {
             globalVariables.push({ name: fileName.replace(/\.(st|gvl)$/i, ''), file: fileName });
         }
+        dataTypes.push(...scanStructuredTypes(content, fileName));
 
         const langMatch = content.match(/^\/\/\s*@LANG\s*:\s*(ST|SFC|FBD|IL|LD)\b/i);
         if (langMatch) {
@@ -381,6 +384,7 @@ function scanProjectStructure(srcDir) {
         functionBlocks: unique(functionBlocks),
         functions: unique(functions),
         globalVariables: unique(globalVariables),
+        dataTypes: unique(dataTypes),
         tasks: unique(tasks),
         taskBindings
     };
@@ -641,6 +645,25 @@ const server = http.createServer(async (req, res) => {
             if (stCount === 0) { fs.rmSync(projRoot, { recursive: true, force: true }); return sendJson(res, 400, { ok: false, error: 'В ZIP-архиве не найдено ни одного .st или .gvl файла' }); }
             const sw = switchProject(finalName, true);
             return sendJson(res, 200, { ok: true, importedProject: finalName, filesCount: stCount, activeProject, projects: listProjects(), ...sw });
+        }
+
+        if (req.method === 'POST' && url.pathname === '/api/type/create') {
+            const { name, declarations } = await readJson(req);
+            const typeName = String(name || '').trim();
+            let source;
+            try { source = buildStructuredTypeSource(typeName, declarations); }
+            catch (error) { return sendJson(res, 400, { ok: false, error: error.message }); }
+            const srcDir = getProjectSrcDir(activeProject);
+            fs.mkdirSync(srcDir, { recursive: true });
+            const existing = scanProjectStructure(srcDir).dataTypes || [];
+            if (existing.some(item => item.name.toLowerCase() === typeName.toLowerCase())) {
+                return sendJson(res, 409, { ok: false, error: `Тип ${typeName} уже существует.` });
+            }
+            const fileName = `TYPE_${typeName}.st`;
+            const filePath = path.join(srcDir, fileName);
+            if (fs.existsSync(filePath)) return sendJson(res, 409, { ok: false, error: `Файл ${fileName} уже существует.` });
+            fs.writeFileSync(filePath, source, 'utf8');
+            return sendJson(res, 200, { ok: true, fileName, typeName, structure: scanProjectStructure(srcDir) });
         }
 
         if (req.method === 'POST' && url.pathname === '/api/gvl/create') {

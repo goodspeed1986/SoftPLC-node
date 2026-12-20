@@ -20,7 +20,7 @@ import { startWebSocket } from './online/websocket.js';
 
 
 'use strict';
-let activeProject='',projects=[],files=[],currentFile=null,wsTransport=null,activeSubscriptionKey='',structure={programs:[],functionBlocks:[],functions:[],globalVariables:[],tasks:[],taskBindings:[]},liveVariables=[],editorMode='offline',sourceParts={},projectDirty=false,controllerConfig={ip:''};
+let activeProject='',projects=[],files=[],currentFile=null,wsTransport=null,activeSubscriptionKey='',structure={programs:[],functionBlocks:[],functions:[],globalVariables:[],dataTypes:[],tasks:[],taskBindings:[]},liveVariables=[],editorMode='offline',sourceParts={},projectDirty=false,controllerConfig={ip:''};
 
 function markProjectDirty(){projectDirty=true;appState.projectDirty=true}
 function toggleRuntimeExpansion(event,summary){event.stopPropagation();const details=summary.closest('details');if(!details)return;const key=details.dataset.expandKey;if(!key)return;if(details.open)expandedRuntimeNodes.delete(key);else expandedRuntimeNodes.add(key)}
@@ -39,7 +39,7 @@ function composeIecSource(){let p=getSourceParts(),body=$('editor').value.trim()
 function setEditorMode(mode){let online=mode==='online';if(online&&projectDirty){alert('Проект был изменён после последней компиляции. Для перехода в ONLINE необходимо выполнить компиляцию и онлайн-загрузку. Нажмите «Компилировать и загрузить», дождитесь успешного завершения, затем переключитесь в ONLINE.');return}editorMode=mode;let pane=document.querySelector('.declarations');$('mode-offline').classList.toggle('active',!online);$('mode-online').classList.toggle('active',online);$('btn-online')?.classList.toggle('active',online);pane.classList.toggle('online',online);if(online)renderDeclarations();syncVariableSubscription()}
 function parseDeclarations(){let f=files.find(x=>x.name===currentFile);if(!f)return [];let src=stripIecComments(f.content||'');let lines=src.split(/\r?\n/),out=[],block=null,buffer='';for(let line of lines){let trimmed=line.trim();if(!block){let m=trimmed.match(/^(VAR(?:_[A-Z]+)*(?:\s+(?:CONSTANT|RETAIN|NON_RETAIN))*)\b/i);if(m){block=m[1].toUpperCase();buffer=trimmed.slice(m[0].length);if(buffer.trim())buffer+='\n'}continue}if(/^END_VAR\b/i.test(trimmed)){buffer+='\n';parseDeclBuffer(buffer,block,out);buffer='';block=null;continue}buffer+=line+'\n'}if(block&&buffer.trim())parseDeclBuffer(buffer,block,out);return out}
 function activeScope(){let f=files.find(x=>x.name===currentFile);if(!f)return '';let m=(f.content||'').match(/\b(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+([A-Za-z_]\w*)/i);return m?m[1]:f.name.replace(/\.[^.]+$/,'')}
-function getPouIdentity(file){const src=stripIecComments(file?.content||'');const m=src.match(/^\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+([A-Za-z_]\w*)/im);if(!m)return {keyword:'',name:file?.name?.replace(/\.[^.]+$/,'')||'',kind:'GVL'};const keyword=m[1].toUpperCase();return {keyword,name:m[2],kind:keyword==='PROGRAM'?'Program':keyword==='FUNCTION_BLOCK'?'FB':'Function'}}
+function getPouIdentity(file){const src=stripIecComments(file?.content||'');const m=src.match(/^\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+([A-Za-z_]\w*)/im);if(!m){const type=src.match(/^\s*TYPE\s+([A-Za-z_]\w*)\s*:\s*STRUCT/im);return type?{keyword:'TYPE',name:type[1],kind:'STRUCT'}:{keyword:'',name:file?.name?.replace(/\.[^.]+$/,'')||'',kind:'GVL'}};const keyword=m[1].toUpperCase();return {keyword,name:m[2],kind:keyword==='PROGRAM'?'Program':keyword==='FUNCTION_BLOCK'?'FB':'Function'}}
 function syncVariableSubscription(){
   if(!wsTransport)return;
   const file=files.find(x=>x.name===currentFile);
@@ -48,10 +48,10 @@ function syncVariableSubscription(){
     liveVariables=[];renderDeclarations();renderWatchTable();return;
   }
   const identity=getPouIdentity(file);
-  if(!identity.keyword){if(activeSubscriptionKey){wsTransport.send({type:'unsubscribe'});activeSubscriptionKey='';}return;}
+  if(!identity.keyword||identity.kind==='STRUCT'){if(activeSubscriptionKey){wsTransport.send({type:'unsubscribe'});activeSubscriptionKey='';}return;}
   const declarations=parseDeclarations();
   const variableNames=declarations.map(x=>String(x.name||'').trim()).filter(Boolean);
-  const knownTypes=new Set((structure.functionBlocks||[]).map(x=>String(x.name||'').toLowerCase()));
+  const knownTypes=new Set([...(structure.functionBlocks||[]),...(structure.dataTypes||[])].map(x=>String(x.name||'').toLowerCase()));
   const instancePaths=declarations.filter(x=>knownTypes.has(String(x.type||'').toLowerCase())||/^(TON|TOF|TP|CTU|CTD|CTUD|R_TRIG|F_TRIG|SR|RS)$/i.test(String(x.type||''))).map(x=>String(x.name||'').trim()).filter(Boolean);
   const payload={type:'subscribe',pouName:identity.name,variableNames,instancePaths};
   const key=JSON.stringify(payload);
@@ -62,7 +62,7 @@ function renderDeclarationLineNumbers(){const editor=$('declaration-editor'),gut
 function renderCodeLineNumbers(){const editor=$('editor'),gutter=$('editor-line-numbers');if(!editor||!gutter)return;const count=Math.max(1,editor.value.split('\n').length);gutter.textContent=Array.from({length:count},(_,i)=>i+1).join('\n');gutter.scrollTop=editor.scrollTop;}
 function getTimerRuntimeFields(declaration,scope){const name=String(declaration.name||'').toLowerCase(),scopePrefix=String(scope||'').toLowerCase()+'.';return liveVariables.filter(x=>{const full=getRuntimeName(x).toLowerCase(),leaf=full.split('.').pop();return leaf.startsWith(name+'_')&&(full===leaf||full.startsWith(scopePrefix)||full.endsWith('.'+leaf))})}
 function renderDeclarations(){let decl=parseDeclarations(),body=$('declaration-body'),scope=activeScope(),rows=[],seen=new Set(),byPath=new Map();for(let v of liveVariables){let n=getRuntimeName(v);byPath.set(n.toLowerCase(),v);byPath.set(n.split('.').pop().toLowerCase(),v)}for(let d of decl){let candidates=[d.name,scope+'.'+d.name];let v=candidates.map(n=>byPath.get(n.toLowerCase())).find(Boolean)||liveVariables.find(x=>getRuntimeName(x).toLowerCase().endsWith('.'+d.name.toLowerCase()));let path=v?getRuntimeName(v):d.name;seen.add(path.toLowerCase());let timerFields=/^(TON|TOF|TP)$/i.test(String(d.type||''))?getTimerRuntimeFields(d,scope):[];for(const child of timerFields)seen.add(getRuntimeName(child).toLowerCase());rows.push(makeDeclarationRow(d,v,timerFields))}for(let v of liveVariables){let path=getRuntimeName(v),lower=path.toLowerCase();if(seen.has(lower))continue;let belongs=!scope||lower.startsWith((scope+'.').toLowerCase())||lower===scope.toLowerCase()||(!path.includes('.')&&decl.length===0);if(!belongs)continue;rows.push(makeDeclarationRow({name:path,type:v.iecType||'?',address:'—',init:'',block:v.varClass||'RUNTIME'},v));seen.add(lower)}$('decl-count').textContent=`${rows.length} variables · ${decl.length} declarations · Runtime`;body.innerHTML=rows.length?rows.join(''):'<tr><td colspan="6" class="hint">В текущем файле нет объявлений VAR и Runtime пока не передал переменные.</td></tr>'}
-function makeDeclarationRow(d,v,timerFields=[]){let type=(v&&v.iecType)||d.type||'?';let value=v?v.value:(d.init||getDefaultValue(type));let isBool=String(type).toUpperCase()==='BOOL';let val=isBool?`<span class="${String(value)==='true'||String(value).toUpperCase()==='TRUE'?'b-true':'b-false'}">${String(value)==='true'||String(value).toUpperCase()==='TRUE'?'TRUE':'FALSE'}</span>`:`<span class="value-cell">${ioEsc(value)}</span>`;let retain=v?.isRetain?'<span class="b-retain"> RETAIN</span>':'';let complex=/\b(TON|TOF|TP|STRUCT|ARRAY)/i.test(type)||(v&&v.value&&typeof v.value==='object');if(complex){let base=v?getRuntimeName(v):activeScope()+'.'+d.name;let baseLower=base.toLowerCase();let children=timerFields.length?timerFields:liveVariables.filter(x=>{let path=getRuntimeName(x).toLowerCase();return path.startsWith(baseLower+'.')});let key=base||d.name;let detail='';if(v&&v.value&&typeof v.value==='object'){detail=Object.entries(v.value).map(([k,val])=>`<tr><td>${ioEsc(k)}</td><td>${ioEsc(val&&typeof val==='object'?JSON.stringify(val):val)}</td></tr>`).join('')}else if(children.length){detail=children.map(x=>{let path=getRuntimeName(x),leaf=path.split('.').pop(),field=leaf.toLowerCase().startsWith((d.name+'_').toLowerCase())?leaf.slice(d.name.length+1):(path.startsWith(base+'.')?path.slice(base.length+1):leaf);return `<tr><td>${ioEsc(field)}</td><td>${ioEsc(x.value)}</td><td>${ioEsc(x.iecType||'')}</td></tr>`}).join('')}let open=expandedRuntimeNodes.has(key)?' open':'';let content=detail?`<table style="min-width:280px"><thead><tr><th>Field</th><th>Current value</th><th>Type</th></tr></thead><tbody>${detail}</tbody></table>`:'<div class="hint" style="padding:8px">Runtime пока не передал внутренние поля этого экземпляра.</div>';val+=` <details data-expand-key="${ioEsc(key)}"${open}><summary class="var-expand" onclick="toggleRuntimeExpansion(event,this)">Раскрыть</summary><div style="padding:6px 0">${content}</div></details>`}let ctl=v&&String(type).toUpperCase()!=='TIME'?`<button class="${v.forced?'warn':''}" onclick='forceVar(${JSON.stringify(v.name)},${JSON.stringify(type)},${JSON.stringify(v.value)},${!!v.forced})'>${v.forced?'UNFORCE':'FORCE'}</button> <button onclick='writeVar(${JSON.stringify(v.name)},${JSON.stringify(type)},${JSON.stringify(v.value)})'>WRITE</button>`:'—';return `<tr><td>${ioEsc(d.name)}${retain}</td><td>${ioEsc(String(d.block||'').replace('VAR_',''))}</td><td>${ioEsc(type)}</td><td>${ioEsc(d.address||'—')}</td><td>${val}</td><td>${ctl}</td></tr>`}
+function makeDeclarationRow(d,v,timerFields=[]){let type=(v&&v.iecType)||d.type||'?';let value=v?v.value:(d.init||getDefaultValue(type));let isBool=String(type).toUpperCase()==='BOOL';let val=isBool?`<span class="${String(value)==='true'||String(value).toUpperCase()==='TRUE'?'b-true':'b-false'}">${String(value)==='true'||String(value).toUpperCase()==='TRUE'?'TRUE':'FALSE'}</span>`:`<span class="value-cell">${ioEsc(value)}</span>`;let retain=v?.isRetain?'<span class="b-retain"> RETAIN</span>':'';let complex=/\b(TON|TOF|TP|STRUCT|ARRAY)/i.test(type)||(structure.dataTypes||[]).some(x=>String(x.name||'').toLowerCase()===String(type).toLowerCase())||(v&&v.value&&typeof v.value==='object');if(complex){let base=v?getRuntimeName(v):activeScope()+'.'+d.name;let baseLower=base.toLowerCase();let children=timerFields.length?timerFields:liveVariables.filter(x=>{let path=getRuntimeName(x).toLowerCase();return path.startsWith(baseLower+'.')});let key=base||d.name;let detail='';if(v&&v.value&&typeof v.value==='object'){detail=Object.entries(v.value).map(([k,val])=>`<tr><td>${ioEsc(k)}</td><td>${ioEsc(val&&typeof val==='object'?JSON.stringify(val):val)}</td></tr>`).join('')}else if(children.length){detail=children.map(x=>{let path=getRuntimeName(x),leaf=path.split('.').pop(),field=leaf.toLowerCase().startsWith((d.name+'_').toLowerCase())?leaf.slice(d.name.length+1):(path.startsWith(base+'.')?path.slice(base.length+1):leaf);return `<tr><td>${ioEsc(field)}</td><td>${ioEsc(x.value)}</td><td>${ioEsc(x.iecType||'')}</td></tr>`}).join('')}let open=expandedRuntimeNodes.has(key)?' open':'';let content=detail?`<table style="min-width:280px"><thead><tr><th>Field</th><th>Current value</th><th>Type</th></tr></thead><tbody>${detail}</tbody></table>`:'<div class="hint" style="padding:8px">Runtime пока не передал внутренние поля этого экземпляра.</div>';val+=` <details data-expand-key="${ioEsc(key)}"${open}><summary class="var-expand" onclick="toggleRuntimeExpansion(event,this)">Раскрыть</summary><div style="padding:6px 0">${content}</div></details>`}let ctl=v&&String(type).toUpperCase()!=='TIME'?`<button class="${v.forced?'warn':''}" onclick='forceVar(${JSON.stringify(v.name)},${JSON.stringify(type)},${JSON.stringify(v.value)},${!!v.forced})'>${v.forced?'UNFORCE':'FORCE'}</button> <button onclick='writeVar(${JSON.stringify(v.name)},${JSON.stringify(type)},${JSON.stringify(v.value)})'>WRITE</button>`:'—';return `<tr><td>${ioEsc(d.name)}${retain}</td><td>${ioEsc(String(d.block||'').replace('VAR_',''))}</td><td>${ioEsc(type)}</td><td>${ioEsc(d.address||'—')}</td><td>${val}</td><td>${ctl}</td></tr>`}
 function syncDeclarationScroll(){let e=$('declaration-editor'),p=$('decl-highlight'),g=$('decl-line-numbers');p.scrollTop=e.scrollTop;p.scrollLeft=e.scrollLeft;if(g)g.scrollTop=e.scrollTop}
 function syncEditorScroll(){let e=$('editor'),p=$('editor-highlight'),g=$('editor-line-numbers');p.scrollTop=e.scrollTop;p.scrollLeft=e.scrollLeft;if(g)g.scrollTop=e.scrollTop}
 let selectedTreeNode='project',currentWorkspaceKind='editor';
@@ -81,6 +81,7 @@ const TREE_CATEGORIES=[
   {id:'tasks',label:'Tasks',icon:'◷',title:'Tasks'},
   {id:'plugins',label:'Plugins',icon:'↔',title:'Plugins'},
   {id:'library',label:'Library',icon:'▧',title:'Libraries'},
+  {id:'types',label:'Типы данных',icon:'◇',title:'Пользовательские структурированные типы'},
   {id:'gvl',label:'GVL',icon:'▦',title:'Global Variables'}
 ];
 function treeNode(id,label,icon,depth=0,active=false,meta='',opts={}){
@@ -90,6 +91,7 @@ function treeNode(id,label,icon,depth=0,active=false,meta='',opts={}){
 function categoryObjects(category){
   if(category==='tasks')return (structure.tasks||[]).map(x=>({name:x.name,id:'task:'+x.name,icon:'◷',kind:'task'}));
   if(category==='plugins')return pluginManagerItems.filter(p=>p.apiType==='intrascada').map(p=>({name:p.id,id:'plugin:'+p.id,icon:'↔',kind:'plugin',meta:p.state||'stopped'}));
+  if(category==='types')return (structure.dataTypes||[]).map(x=>({name:x.name,id:'type:'+x.name,icon:'◇',kind:'type',file:x.file}));
   if(category==='gvl')return (structure.globalVariables&&structure.globalVariables.length?structure.globalVariables:files.filter(f=>/\.gvl$/i.test(f.name)||/^GVL_.+\.st$/i.test(f.name)).map(f=>({name:f.name.replace(/\.(gvl|st)$/i,''),file:f.name}))).map(o=>({name:o.name||o.gvlName||o.file,id:'file:'+(o.file||o.fileName||o.name),icon:'▦',kind:'file'}));
   const source=category==='fb'?structure.functionBlocks:category==='functions'?structure.functions:structure.programs;
   return (source||[]).map(o=>{const name=o.name||o.file,file=o.file||o.fileName||name;return {name,id:`pou:${category}:${name}`,icon:category==='fb'?'▣':category==='functions'?'ƒ':'▤',kind:'pou',file}});
@@ -131,6 +133,7 @@ function renderTree(){
       const objects=categoryObjects(c.id);
       html+=renderTreeObjects(c.id,objects,1);
       if(c.id==='prg'||c.id==='fb'||c.id==='functions'||c.id==='gvl')html+=`<button class="tree-inline-action" onclick="createTreeObject('${c.id==='prg'?'PROGRAM':c.id==='fb'?'FUNCTION_BLOCK':c.id==='functions'?'FUNCTION':'GVL'}')">＋ Создать ${c.label}</button>`;
+      if(c.id==='types')html+=`<button class="tree-inline-action" onclick="createStructuredType()">＋ Создать STRUCT</button>`;
       if(c.id==='tasks')html+=`<button class="tree-inline-action" onclick="createTreeTask()">＋ Создать TASK</button>`;
       html+='</div>';
     }
@@ -241,6 +244,7 @@ function selectTreeNode(id){
     if(expandedTreeNodes.has(id))expandedTreeNodes.delete(id);else expandedTreeNodes.add(id);
     if(id==='library:user'&&expandedTreeNodes.has(id))loadUserLibrary().then(()=>renderTree());
     if(id.startsWith('cat:')&&id.slice(4)==='tasks'){currentWorkspaceKind='tasks';showObjectWorkspace('tasks');syncVariableSubscription();}
+    if(id.startsWith('cat:')&&id.slice(4)==='types'){currentWorkspaceKind='types';showObjectWorkspace('types');syncVariableSubscription();}
     renderTree();return;
   }
   // Flush the currently visible editor before changing documents or workspaces.
@@ -248,6 +252,7 @@ function selectTreeNode(id){
   addWorkspaceTab(id);
   selectedTreeNode=id;hideTreeMenu();
   if(id.startsWith('file:')){selectFile(id.slice(5));return}
+  if(id.startsWith('type:')){const type=(structure.dataTypes||[]).find(x=>x.name===id.slice(5));if(type?.file)selectFile(type.file);return}
   if(id.startsWith('pou:')){const [,type,...parts]=id.split(':');selectPou(type,parts.join(':'));return}
   if(id.startsWith('task:')){currentWorkspaceKind='task';showObjectWorkspace('task',id.slice(5));renderTree();syncVariableSubscription();return}
   if(id.startsWith('plugin:')){currentWorkspaceKind='plugin';showObjectWorkspace('plugin',id.slice(7));renderTree();syncVariableSubscription();return}
@@ -263,14 +268,15 @@ function openTreeMenu(event,nodeId){
   const category=nodeId.startsWith('cat:')?nodeId.slice(4):'';
   if(category&&category!=='library')items.push(['＋ Создать папку',()=>createTreeFolder(category)]);
   if(nodeId.startsWith('folder:')){const [,folderCategory,...folderParts]=nodeId.split(':');const folderName=folderParts.join(':');items.push(['Удалить папку',()=>deleteTreeFolder(folderCategory,folderName)]);}
-  if(nodeId.startsWith('pou:')||nodeId.startsWith('file:')||nodeId.startsWith('task:')||nodeId.startsWith('plugin:')){const itemCategory=nodeId.startsWith('pou:')?nodeId.split(':')[1]:nodeId.startsWith('task:')?'tasks':nodeId.startsWith('plugin:')?'plugins':'gvl';items.push(['Переместить в папку…',()=>moveTreeItemToFolder(itemCategory,nodeId)]);}
+  if(nodeId.startsWith('pou:')||nodeId.startsWith('file:')||nodeId.startsWith('type:')||nodeId.startsWith('task:')||nodeId.startsWith('plugin:')){const itemCategory=nodeId.startsWith('pou:')?nodeId.split(':')[1]:nodeId.startsWith('type:')?'types':nodeId.startsWith('task:')?'tasks':nodeId.startsWith('plugin:')?'plugins':'gvl';items.push(['Переместить в папку…',()=>moveTreeItemToFolder(itemCategory,nodeId)]);}
   if(nodeId==='project'||nodeId==='controller'){
-    addPou('PROGRAM','PROGRAM');addPou('FUNCTION_BLOCK','FUNCTION_BLOCK');addPou('FUNCTION','FUNCTION');items.push(['＋ Создать GVL',()=>createTreeObject('GVL')]);
+    addPou('PROGRAM','PROGRAM');addPou('FUNCTION_BLOCK','FUNCTION_BLOCK');addPou('FUNCTION','FUNCTION');items.push(['＋ Создать GVL',()=>createTreeObject('GVL')],['＋ Создать STRUCT',()=>createStructuredType()]);
     items.push(['Настроить Tasks',()=>selectTreeNode('cat:tasks')],['Настроить Plugins / I/O',()=>selectTreeNode('cat:plugins')]);
   }else if(category==='prg')addPou('PROGRAM','PROGRAM');
   else if(category==='fb')addPou('FUNCTION_BLOCK','FUNCTION_BLOCK');
   else if(category==='functions')addPou('FUNCTION','FUNCTION');
   else if(category==='gvl')items.push(['＋ Создать GVL',()=>createTreeObject('GVL')]);
+  else if(category==='types')items.push(['＋ Создать STRUCT',()=>createStructuredType()]);
   else if(category==='tasks'){items.push(['＋ Создать TASK',()=>createTreeTask()]);items.push(['Настроить задачи',()=>selectTreeNode('cat:tasks')]);}
   else if(category==='plugins')items.push(['Настроить каналы и I/O Mapping',()=>selectTreeNode('cat:plugins')]);
   else if(category==='library')items.push(['Открыть библиотеку IEC',()=>selectTreeNode('library:iec')]);
@@ -285,7 +291,8 @@ function openTreeMenu(event,nodeId){
     else if(/\bFUNCTION\s+/i.test(content))addPou('FUNCTION','FUNCTION');
     else if(isGvlFile(fileName))items.push(['＋ Создать GVL',()=>createTreeObject('GVL')]);
     items.push(['Открыть',()=>selectTreeNode(nodeId)],['Удалить объект',()=>{currentFile=fileName;deleteCurrentFile()}]);
-  }else if(nodeId.startsWith('task:'))items.push(['Настроить Task',()=>selectTreeNode(nodeId)]);
+  }else if(nodeId.startsWith('type:')){const item=(structure.dataTypes||[]).find(x=>x.name===nodeId.slice(5));if(item?.file)items.push(['Открыть тип',()=>selectFile(item.file)],['Удалить тип',()=>{currentFile=item.file;deleteCurrentFile()}]);}
+  else if(nodeId.startsWith('task:'))items.push(['Настроить Task',()=>selectTreeNode(nodeId)]);
   else if(nodeId.startsWith('plugin:'))items.push(['Настроить Plugin',()=>selectTreeNode(nodeId)]);
   if(!items.length)items.push(['Открыть',()=>selectTreeNode(nodeId)]);
   menu.innerHTML=items.map((x,i)=>`<button onclick="runTreeMenuAction(${i})">${ioEsc(x[0])}</button>`).join('')+(nodeId==='project'?'<div class="menu-sep"></div><button onclick="exportProjectZip();hideTreeMenu()">Экспорт проекта ZIP</button>':'');
@@ -344,6 +351,21 @@ async function createTreeTask(){
   }
 }
 
+async function createStructuredType(){
+  const name=prompt('Имя пользовательского STRUCT-типа:','T_MyStructure');
+  if(name===null)return;
+  const declarations=prompt('Поля структуры (каждое объявление завершается ;). Можно использовать стандартные и ранее созданные типы IEC:', 'Enabled : BOOL := FALSE;\nValue : REAL := 0.0;');
+  if(declarations===null)return;
+  saveCurrentToMemory();
+  try{
+    const r=await apiFetch('/api/type/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:name.trim(),declarations})});
+    const d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||'Не удалось создать STRUCT');
+    markProjectDirty();await loadFiles();
+    if(d.fileName){currentFile=d.fileName;selectedTreeNode='type:'+d.typeName;currentWorkspaceKind='editor';selectFile(d.fileName);}
+    logMsg(`Создан пользовательский тип ${d.typeName}. Для использования требуется компиляция и онлайн-загрузка.`,'#42d392');
+  }catch(e){alert(e.message)}
+}
+
 async function createTreeObject(type){
   const labels={PROGRAM:'PROGRAM',FUNCTION_BLOCK:'FUNCTION_BLOCK',FUNCTION:'FUNCTION',GVL:'GVL'};
   if(!labels[type])return;
@@ -387,8 +409,8 @@ function showObjectWorkspace(kind,name=''){
     }else if(kind==='standard-fb'||kind==='standard-fn'||kind==='user'){
     renderLibraryWorkspace(kind);return;
   }else{
-    let category=TREE_CATEGORIES.find(c=>c.id===kind),arr=files.filter(f=>kind==='fb'?/\bFUNCTION_BLOCK\b/i.test(f.content||''):kind==='prg'?/\bPROGRAM\b/i.test(f.content||''):kind==='gvl'?isGvlFile(f.name):kind==='functions'?/\bFUNCTION\s+/i.test(f.content||'')&&!/\bFUNCTION_BLOCK\b/i.test(f.content||''):false);
-    w.innerHTML=`<div class="workspace-title">${category?.title||kind}</div><div class="workspace-subtitle">Объекты категории ${ioEsc(category?.label||kind)}</div><div class="workspace-actions">${kind==='prg'?'<button class="info" onclick="createTreeObject(\'PROGRAM\')">＋ Создать PROGRAM</button>':kind==='fb'?'<button class="info" onclick="createTreeObject(\'FUNCTION_BLOCK\')">＋ Создать FB</button>':kind==='functions'?'<button class="info" onclick="createTreeObject(\'FUNCTION\')">＋ Создать FUNCTION</button>':kind==='gvl'?'<button class="info" onclick="createTreeObject(\'GVL\')">＋ Создать GVL</button>':''}</div><div class="workspace-card" style="margin-top:12px"><h3>Состав</h3>${arr.map(f=>`<div class="tree-node" onclick="selectTreeNode(${ioEsc(JSON.stringify('file:'+f.name))})">${ioEsc(f.name)}</div>`).join('')||'<div class="hint">В этой категории пока нет объектов.</div>'}</div>`;
+    let category=TREE_CATEGORIES.find(c=>c.id===kind),arr=kind==='types'?(structure.dataTypes||[]).map(x=>files.find(f=>f.name===x.file)).filter(Boolean):files.filter(f=>kind==='fb'?/\bFUNCTION_BLOCK\b/i.test(f.content||''):kind==='prg'?/\bPROGRAM\b/i.test(f.content||''):kind==='gvl'?isGvlFile(f.name):kind==='functions'?/\bFUNCTION\s+/i.test(f.content||'')&&!/\bFUNCTION_BLOCK\b/i.test(f.content||''):false);
+    w.innerHTML=`<div class="workspace-title">${category?.title||kind}</div><div class="workspace-subtitle">Объекты категории ${ioEsc(category?.label||kind)}</div><div class="workspace-actions">${kind==='prg'?'<button class="info" onclick="createTreeObject(\'PROGRAM\')">＋ Создать PROGRAM</button>':kind==='fb'?'<button class="info" onclick="createTreeObject(\'FUNCTION_BLOCK\')">＋ Создать FB</button>':kind==='functions'?'<button class="info" onclick="createTreeObject(\'FUNCTION\')">＋ Создать FUNCTION</button>':kind==='gvl'?'<button class="info" onclick="createTreeObject(\'GVL\')">＋ Создать GVL</button>':kind==='types'?'<button class="info" onclick="createStructuredType()">＋ Создать STRUCT</button>':''}</div><div class="workspace-card" style="margin-top:12px"><h3>Состав</h3>${arr.map(f=>{const typeName=kind==='types'?(structure.dataTypes||[]).find(x=>x.file===f.name)?.name:null;const nodeId=typeName?'type:'+typeName:'file:'+f.name;return `<div class="tree-node" onclick="selectTreeNode(${ioEsc(JSON.stringify(nodeId))})">${ioEsc(typeName||f.name)}</div>`}).join('')||'<div class="hint">В этой категории пока нет объектов.</div>'}</div>`;
   }
   let status=$('connection-status');if(status)$('workspace-connection')&&($('workspace-connection').textContent=$('connection-label').textContent);let scan=$('rt-last-scan');if(scan&&$('workspace-scan'))$('workspace-scan').textContent=scan.textContent;
 }
@@ -729,7 +751,7 @@ document.addEventListener('drop',async e=>{
   document.querySelectorAll('.tree-node.drag-over').forEach(x=>x.classList.remove('drag-over'));
   if(!source)return;
   const target=e.target.closest('.tree-node[data-node-id]')?.dataset.nodeId||'';
-  const categoryOf=id=>id.startsWith('pou:')?id.split(':')[1]:id.startsWith('task:')?'tasks':id.startsWith('plugin:')?'plugins':'gvl';
+  const categoryOf=id=>id.startsWith('pou:')?id.split(':')[1]:id.startsWith('task:')?'tasks':id.startsWith('plugin:')?'plugins':id.startsWith('type:')?'types':'gvl';
   const sourceCategory=categoryOf(source);
   if(!target.startsWith('folder:')&&!target.startsWith('cat:'))return;
   const targetCategory=target.startsWith('folder:')?target.split(':')[1]:target.slice(4);
@@ -758,7 +780,7 @@ bindIntraConfigurator();
 
 Object.assign(window,{
   closeWorkspaceTab,renderWorkspaceTabs,selectProject,createProject,exportProjectZip,importProjectZip,setEditorMode,deleteCurrentFile,compileAndReload,
-  switchRightTab,runtimeAction,runtimeToggle,sysAction,saveIoMappings,addIoMapping,selectTreeNode,openTreeMenu,runTreeMenuAction,
+  switchRightTab,runtimeAction,runtimeToggle,sysAction,saveIoMappings,addIoMapping,selectTreeNode,openTreeMenu,runTreeMenuAction,createStructuredType,
   hideTreeMenu,createTreeObject,createTreeTask,saveControllerConfig,bindWorkspaceTaskProgram,openSystemSettings,closeSystemSettings,saveSystemSettings,beginLibraryInsert,closeLibraryNameDialog,confirmLibraryInsert,createUserLibraryFb,editUserLibraryFb,deleteUserLibraryFb,refreshIoMappings,refreshPluginManager,pluginAction,installPluginPackage,configurePlugin,closeIntraConfigurator,saveIntraPluginConfig,toggleRuntimeExpansion,  selectConfiguredTask,addConfiguredTask,deleteConfiguredTask,addTaskCall,changeTaskCall,removeTaskCall,moveTaskCall,removeSelectedTaskCall,moveSelectedTaskCall,openTaskCallPou,saveTaskConfiguration,
   forceVar,writeVar,createPou,createGvl,bindExistingPrg,deleteProject,selectFile
 });
