@@ -34,7 +34,7 @@ function normalizeFieldDeclarations(input) {
 function buildStructuredTypeSource(name, declarations) {
     const typeName = validateIdentifier(name);
     const fields = normalizeFieldDeclarations(declarations);
-    return `TYPE ${typeName} : STRUCT\n${fields.join('\n')}\nEND_STRUCT\nEND_TYPE\n`;
+    return `TYPE ${typeName} : STRUCT\n${fields.join('\n')}\nEND_STRUCT;\nEND_TYPE\n`;
 }
 
 function scanStructuredTypes(content, fileName) {

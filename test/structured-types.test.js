@@ -9,7 +9,7 @@ test('creates IEC STRUCT source with scalar, array and initializer fields', () =
     assert.match(source, /^TYPE T_Motor : STRUCT/m);
     assert.match(source, /Enabled : BOOL := FALSE;/);
     assert.match(source, /Samples : ARRAY\[0\.\.3\] OF INT;/);
-    assert.match(source, /END_STRUCT\nEND_TYPE/);
+    assert.match(source, /END_STRUCT;\nEND_TYPE/);
 });
 
 test('rejects invalid and duplicate structure fields', () => {
@@ -26,4 +26,31 @@ test('detects structured type declarations in source files', () => {
 test('ST bundler keeps custom TYPE source intact', () => {
     const source = 'TYPE T_Point : STRUCT\n X : REAL;\nEND_STRUCT\nEND_TYPE\n';
     assert.equal(parseAndTranspileSource(source, 'TYPE_T_Point.st').stCode, source);
+});
+
+test('exports nested FB and STRUCT scalar members to the runtime registry', () => {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const { parseVariablesCsv } = require('../backend/codegen');
+    const csvPath = path.join(os.tmpdir(), `softplc-vars-${process.pid}-${Date.now()}.csv`);
+    try {
+        fs.writeFileSync(csvPath, [
+            '0;FB;CONFIGURATION.RESOURCE.MAININST;MAININST;PRG_MAIN',
+            '1;VAR;CONFIGURATION.RESOURCE.MAININST.MOTOR.Speed;MOTOR_SPEED;REAL',
+            '2;VAR;CONFIGURATION.RESOURCE.MAININST.MOTOR.Enabled;MOTOR_ENABLED;BOOL',
+            '3;VAR;CONFIGURATION.RESOURCE.MAININST.TIMER.Q;TIMER_Q;BOOL',
+            '4;VAR;CONFIGURATION.RESOURCE.MAININST.TIMER.ET;TIMER_ET;TIME',
+            '5;VAR;CONFIGURATION.RESOURCE.MAININST.TIMER.STATE;TIMER_STATE;SINT'
+        ].join('\n'));
+        const meta = parseVariablesCsv(csvPath);
+        const paths = meta.outputs.map(x => x.fullPath);
+        assert.ok(paths.includes('CONFIGURATION.RESOURCE.MAININST.MOTOR.SPEED'));
+        assert.ok(paths.includes('CONFIGURATION.RESOURCE.MAININST.MOTOR.ENABLED'));
+        assert.ok(paths.includes('CONFIGURATION.RESOURCE.MAININST.TIMER.Q'));
+        assert.ok(paths.includes('CONFIGURATION.RESOURCE.MAININST.TIMER.ET'));
+        assert.ok(paths.includes('CONFIGURATION.RESOURCE.MAININST.TIMER.STATE'));
+    } finally {
+        fs.rmSync(csvPath, { force: true });
+    }
 });

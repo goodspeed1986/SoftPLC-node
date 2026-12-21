@@ -7,3 +7,12 @@
 - Файлы типов включаются в общую ST-сборку; текущая сортировка bundler размещает `TYPE`-объявления до POU.
 - Добавлены тесты генерации исходника, валидации полей, обнаружения типов и сохранения TYPE-кода в ST bundler.
 - Ограничение: полноценная публикация произвольных вложенных пользовательских структур в shared-memory/Live Watch ещё не реализована и не заявляется.
+
+## Live Watch / editor refinement (2026-12-20)
+
+- STRUCT source generation now emits `END_STRUCT;` before `END_TYPE`.
+- Selecting `TYPE_*.st` opens a single full-size declaration editor; the PRG body editor and declaration/program splitter are hidden for type files. Saving a type writes the complete TYPE source without reconstructing a PROGRAM wrapper.
+- Runtime symbol export no longer suppresses scalar internal fields of FB instances. Nested FB/timer members are included in the telemetry registry when MatIEC emits them as scalar `VAR` records in `VARIABLES.csv`.
+- Live variable view builds a recursive tree from full IEC paths, supporting nested structures and FB members, Force state, RETAIN markers, and stable expansion keys across WebSocket refreshes.
+- Added modern dark-theme table and nested inspector styling.
+- Validation: 42 tests passed, 1 skipped (offline plugin `node_modules` extraction test requires `adm-zip`, unavailable in this environment). JavaScript syntax checks passed. MatIEC/TinyCC compilation and browser-level PLC runtime test were not run.

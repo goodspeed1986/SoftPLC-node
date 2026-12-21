@@ -20,7 +20,6 @@ const TYPE_MAP = {
     TIME: { cType: 'IEC_TIME', size: 16, align: 8, bridgeType: 'time', isTime: true },
 };
 
-const INTERNAL_FB_FIELDS = new Set(['EN', 'ENO', 'STATE', 'PREV_IN', 'CURRENT_TIME', 'START_TIME']);
 
 function splitInstanceAndField(iecPath) {
     const parts = iecPath.split('.');
@@ -151,9 +150,9 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         if (relParts.length === 0) continue;
 
         const leafName = relParts[relParts.length - 1];
-        if (relParts.length > 1 && INTERNAL_FB_FIELDS.has(leafName)) {
-            continue;
-        }
+        // Export FB internals as scalar telemetry fields as well. The online
+        // variable tree groups them under their owning instance; hiding these
+        // fields here made TON/TOF/TP and nested user FBs appear empty.
         const shortName = relParts.join('_');
         const cExpr = toCVariableExpr(fullPath);
         const isRetain =
