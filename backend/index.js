@@ -140,7 +140,7 @@ class SoftPlcEngine {
         }
 
         const csvPath = path.join(this.workDir, 'VARIABLES.csv');
-        const meta = parseVariablesCsv(csvPath, bundleInfo.retainVarNames, bundleInfo.variableDeclarations);
+        const meta = parseVariablesCsv(csvPath, bundleInfo.retainVarNames, bundleInfo.variableDeclarations, bundleInfo.structuredTypes);
         generateCRuntime(meta, cRuntimePath);
 
         fs.writeFileSync(

@@ -54,3 +54,31 @@ test('exports nested FB and STRUCT scalar members to the runtime registry', () =
         fs.rmSync(csvPath, { force: true });
     }
 });
+
+
+test('exports user STRUCT scalar leaves when MatIEC omits them from VARIABLES.csv', () => {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const { parseVariablesCsv } = require('../backend/codegen');
+    const { extractStructuredTypes, extractVariableDeclarations } = require('../backend/bundler');
+    const csvPath = path.join(os.tmpdir(), `softplc-struct-vars-${process.pid}-${Date.now()}.csv`);
+    try {
+        fs.writeFileSync(csvPath, [
+            '0;FB;STD_CONF.STD_RESSOURCE.MAININST;STD_CONF.STD_RESSOURCE.MAININST;MAIN',
+            '1;VAR;STD_CONF.STD_RESSOURCE.MAININST.CYCLECNT;CYCLECNT;DINT;DINT;0'
+        ].join('\n'));
+        const st = `TYPE Test : STRUCT\n Enabled : BOOL := FALSE;\n Value : REAL := 0.0;\nEND_STRUCT;\nEND_TYPE\nPROGRAM Main\nVAR\n Mytest : Test;\nEND_VAR\nMytest.Value := Mytest.Value + 0.1;\nEND_PROGRAM`;
+        const types = extractStructuredTypes(st);
+        const declarations = extractVariableDeclarations(st);
+        const meta = parseVariablesCsv(csvPath, new Set(), declarations, types);
+        const paths = meta.outputs.map(x => x.fullPath);
+        assert.ok(paths.includes('STD_CONF.STD_RESSOURCE.MAININST.MYTEST.ENABLED'));
+        assert.ok(paths.includes('STD_CONF.STD_RESSOURCE.MAININST.MYTEST.VALUE'));
+        const value = meta.outputs.find(x => x.fullPath.endsWith('.MYTEST.VALUE'));
+        assert.equal(value.iecType, 'REAL');
+        assert.equal(value.cExpr, 'STD_RESSOURCE__MAININST.MYTEST.VALUE');
+    } finally {
+        fs.rmSync(csvPath, { force: true });
+    }
+});

@@ -49,6 +49,37 @@ function toCVariableExpr(iecPath) {
     return instVar ? `${instVar}.${fieldPath}` : fieldPath;
 }
 
+/**
+ * Access to a declared IEC variable owned by a POU instance.
+ * MatIEC wraps variables in __DECLARE_VAR, so composite members are
+ * addressed through __GET_VAR(root, .member.path).
+ *
+ * cRoot is the C instance expression (resource__instance).
+ * cVar is the IEC root variable name (MYTEST).
+ * cMember is the path after the root, including .table[index] for arrays.
+ */
+function buildCompositeGet(variable) {
+    return `__GET_VAR(${variable.cRoot}.${variable.cVar},${variable.cMember})`;
+}
+
+function buildCompositeSet(variable, valueExpr) {
+    return `__SET_VAR(${variable.cRoot}.,${variable.cVar},${variable.cMember},${valueExpr});`;
+}
+
+function buildGetVarExpression(variable) {
+    if (variable.accessKind === 'composite') return buildCompositeGet(variable);
+    return `__GET_VAR(${variable.cExpr},)`;
+}
+
+function buildSetVarStatement(variable, valueExpr) {
+    if (variable.accessKind === 'composite') return buildCompositeSet(variable, valueExpr);
+
+    const { instVar, fieldPath } =
+        splitInstanceAndField(variable.fullPath || variable.cExpr);
+    const prefix = instVar ? `${instVar}.` : '';
+    return `__SET_VAR(${prefix},${fieldPath},,${valueExpr});`;
+}
+
 function coerceValue(field, rawValue) {
     if (field.isBool) {
         if (typeof rawValue === 'boolean') return rawValue ? 1 : 0;
@@ -69,7 +100,7 @@ function coerceValue(field, rawValue) {
     return Number.isFinite(num) ? Math.trunc(num) : 0;
 }
 
-function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarations = []) {
+function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarations = [], structuredTypes = {}) {
     const content = fs.readFileSync(csvPath, 'utf-8');
     const lines = content.split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith('//'));
 
@@ -227,6 +258,190 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         });
     }
 
+
+    // MatIEC VARIABLES.csv omits user-defined STRUCT members on some versions.
+    // Reconstruct telemetry leaves from IEC declarations and STRUCT definitions,
+    // but address them through the generated MatIEC instance C object.
+    const existingPaths = new Set(outputs.map(x => String(x.fullPath || '').toUpperCase()));
+    const instancesByPou = new Map();
+    for (const rawLine of lines) {
+        const cols = rawLine.split(';').map(c => c.trim());
+        if (cols.length < 5 || String(cols[1]).toUpperCase() !== 'FB') continue;
+        const full = String(cols[2] || cols[3] || '').toUpperCase();
+        const type = String(cols[5] || cols[4] || '').toUpperCase();
+        if (!full || !type) continue;
+        const parts = full.split('.');
+        if (parts.length !== 3) continue;
+        if (!instancesByPou.has(type)) instancesByPou.set(type, []);
+        instancesByPou.get(type).push(full);
+    }
+
+    const typeDefs = structuredTypes && typeof structuredTypes === 'object' ? structuredTypes : {};
+    const maxLeaves = 4096;
+    let generatedLeaves = 0;
+
+    // IEC composite declarations are expanded recursively into scalar leaves.
+    // Supported forms:
+    //   T
+    //   ARRAY[lo..hi] OF T
+    //   nested STRUCT fields
+    //   arrays of scalar/STRUCT, including arrays nested in STRUCTs
+    //   multiple array dimensions (represented as chained MatIEC .table[]).
+    const parseArrayType = (typeText) => {
+        let rest = String(typeText || '').trim();
+        const dimensions = [];
+        while (/^ARRAY\s*\[/i.test(rest)) {
+            const m = rest.match(/^ARRAY\s*\[\s*(-?\d+)\s*\.\.\s*(-?\d+)\s*\]\s+OF\s+(.+)$/i);
+            if (!m) return null;
+            const lo = Number(m[1]);
+            const hi = Number(m[2]);
+            if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || hi < lo) return null;
+            if (hi - lo + 1 > 256) return null;
+            dimensions.push({ lo, hi });
+            rest = m[3].trim();
+        }
+        return dimensions.length ? { dimensions, elementType: rest.toUpperCase() } : {
+            dimensions: [], elementType: rest.toUpperCase()
+        };
+    };
+
+    const expandDeclaredType = (typeText, fullPath, cRoot, cVar, cMember, stack, depth) => {
+        if (depth > 16 || generatedLeaves >= maxLeaves) return [];
+        const parsed = parseArrayType(typeText);
+        if (!parsed) return [];
+        const { dimensions, elementType } = parsed;
+        const out = [];
+
+        const expandAt = (dimIndex, fullBase, memberBase, nextDepth) => {
+            if (generatedLeaves + out.length >= maxLeaves) return;
+            if (dimIndex < dimensions.length) {
+                const { lo, hi } = dimensions[dimIndex];
+                for (let n = lo; n <= hi && generatedLeaves + out.length < maxLeaves; n++) {
+                    const cIndex = `.table[(${n}) - (${lo})]`;
+                    expandAt(
+                        dimIndex + 1,
+                        `${fullBase}[${n}]`,
+                        `${memberBase}${cIndex}`,
+                        nextDepth + 1
+                    );
+                }
+                return;
+            }
+
+            const scalar = TYPE_MAP[elementType];
+            if (scalar) {
+                out.push({
+                    fullPath: fullBase,
+                    cRoot,
+                    cVar,
+                    cMember: memberBase || '',
+                    iecType: elementType
+                });
+                return;
+            }
+
+            const fields = typeDefs[elementType];
+            if (!Array.isArray(fields)) return;
+            if (stack.has(elementType)) return;
+            const nextStack = new Set(stack);
+            nextStack.add(elementType);
+
+            for (const field of fields) {
+                if (generatedLeaves + out.length >= maxLeaves) break;
+                const fieldName = String(field.name || '').trim().toUpperCase();
+                const fieldType = String(field.type || '').trim().toUpperCase();
+                if (!fieldName || !fieldType) continue;
+                expandDeclaredType(
+                    fieldType,
+                    `${fullBase}.${fieldName}`,
+                    cRoot,
+                    cVar,
+                    `${memberBase}.${fieldName}`,
+                    nextStack,
+                    nextDepth + 1
+                ).forEach(x => out.push(x));
+            }
+        };
+
+        expandAt(0, fullPath, cMember, depth);
+        generatedLeaves += out.length;
+        return out;
+    };
+
+    for (const declaration of declarations) {
+        if (!declaration || !declaration.pouName || declaration.scopeKind !== 'pou') continue;
+        const declaredType = String(declaration.iecType || '').trim().toUpperCase();
+        if (!declaredType) continue;
+
+        const parsedRoot = parseArrayType(declaredType);
+        if (!parsedRoot) continue;
+        const rootType = parsedRoot.elementType;
+        // Scalar declarations are already collected from VARIABLES.csv.
+        if (TYPE_MAP[rootType] && parsedRoot.dimensions.length === 0) continue;
+        if (!TYPE_MAP[rootType] && !Array.isArray(typeDefs[rootType])) continue;
+
+        const instances = instancesByPou.get(String(declaration.pouName).toUpperCase()) || [];
+        for (const instancePath of instances) {
+            const rootName = String(declaration.name || '').trim().toUpperCase();
+            if (!rootName) continue;
+            const parts = instancePath.split('.');
+            if (parts.length !== 3) continue;
+            const cRoot = `${parts[1]}__${parts[2]}`;
+            const basePath = `${instancePath}.${rootName}`;
+
+            const leaves = expandDeclaredType(
+                declaredType,
+                basePath,
+                cRoot,
+                rootName,
+                '',
+                new Set(),
+                0
+            );
+
+            for (const leaf of leaves) {
+                const normalizedPath = leaf.fullPath.toUpperCase();
+                if (existingPaths.has(normalizedPath)) continue;
+                const typeInfo = TYPE_MAP[leaf.iecType];
+                if (!typeInfo) continue;
+
+                const relParts = leaf.fullPath.split('.').slice(3);
+                const leafName = relParts[relParts.length - 1] || rootName;
+                const idx = fieldCounter++;
+                const varClass = declaration.direction === 'input' ? 'IN' :
+                    (declaration.direction === 'output' ? 'OUT' :
+                    (declaration.direction === 'inout' ? 'IN_OUT' : 'VAR'));
+                const item = {
+                    name: relParts.join('_'),
+                    rawName: leafName,
+                    fullPath: normalizedPath,
+                    cField: `var_out_${idx}`,
+                    cExpr: null,
+                    cRoot: leaf.cRoot,
+                    cVar: leaf.cVar,
+                    cMember: leaf.cMember,
+                    accessKind: 'composite',
+                    iecType: leaf.iecType,
+                    varClass,
+                    direction: declaration.direction || 'internal',
+                    declarationKind: declaration.declarationKind,
+                    scopeKind: 'pou',
+                    ownerType: declaration.pouName,
+                    isPhysicalIoCandidate: !!(declaration.pouKind === 'PROGRAM' &&
+                        ['VAR_INPUT', 'VAR_OUTPUT', 'VAR_IN_OUT'].includes(declaration.declarationKind)),
+                    location: declaration.location || null,
+                    isRetain: !!declaration.isRetain,
+                    ...typeInfo
+                };
+                outputs.push(item);
+                if (!item.isTime && (item.isRetain || item.varClass === 'IN' || item.varClass === 'IN_OUT')) {
+                    inputs.push({ ...item, cField: `var_in_${idx}` });
+                }
+                existingPaths.add(normalizedPath);
+            }
+        }
+    }
+
     // Глобальные переменные CONFIGURATION объявляются в MatIEC как отдельные
     // глобальные IEC-объекты. Для доступа используем accessor API MatIEC,
     // а не структуру PROGRAM/FB.
@@ -376,9 +591,7 @@ function generateCRuntime(meta, outputCPath, options = {}) {
             if (f.accessKind === 'global') {
                 return `                *(__GET_GLOBAL_${f.globalName}()) = ${valExpr};`;
             }
-            const { instVar, fieldPath } = splitInstanceAndField(f.fullPath || f.cExpr);
-            const prefix = instVar ? `${instVar}.` : '';
-            return `                __SET_VAR(${prefix},${fieldPath},,${valExpr});`;
+            return `                ${buildSetVarStatement(f, valExpr)}`;
         })
         .join('\n');
 
@@ -393,15 +606,13 @@ function generateCRuntime(meta, outputCPath, options = {}) {
                     ? `        shm->${f.cField} = (${valueExpr} ? 1 : 0);`
                     : `        shm->${f.cField} = (${f.cType})${valueExpr};`;
             }
-            const { instVar, fieldPath } = splitInstanceAndField(f.fullPath || f.cExpr);
-            const target = instVar ? `${instVar}.${fieldPath}` : fieldPath;
+            const valueExpr = buildGetVarExpression(f);
             if (f.isTime) {
-                const valueExpr = `__GET_VAR(${target},)`;
                 return `        shm->${f.cField}_sec = (int64_t)(${valueExpr}).tv_sec;\n        shm->${f.cField}_nsec = (int64_t)(${valueExpr}).tv_nsec;`;
             }
             return f.isBool
-                ? `        shm->${f.cField} = (__GET_VAR(${target},) ? 1 : 0);`
-                : `        shm->${f.cField} = (${f.cType})__GET_VAR(${target},);`;
+                ? `        shm->${f.cField} = (${valueExpr} ? 1 : 0);`
+                : `        shm->${f.cField} = (${f.cType})${valueExpr};`;
         })
         .join('\n');
 
@@ -425,9 +636,7 @@ function generateCRuntime(meta, outputCPath, options = {}) {
             if (f.accessKind === 'global') {
                 assignment = `if (!__IS_GLOBAL_${f.globalName}_FORCED()) *(__GET_GLOBAL_${f.globalName}()) = ${valExpr};`;
             } else {
-                const { instVar, fieldPath } = splitInstanceAndField(f.fullPath || f.cExpr);
-                const prefix = instVar ? `${instVar}.` : '';
-                assignment = `__SET_VAR(${prefix},${fieldPath},,${valExpr});`;
+                assignment = buildSetVarStatement(f, valExpr);
             }
             return `        if (restore_${f.cField}) { ${assignment} }`;
         })
@@ -447,14 +656,12 @@ function generateCRuntime(meta, outputCPath, options = {}) {
         `    write_pending_${f.cField} = shm->${f.writeFlagField} != 0;\n    if (write_pending_${f.cField}) { write_value_${f.cField} = shm->${f.writeValueField}; shm->${f.writeFlagField} = 0; }`
     ).join('\n');
     const commandAssignments = (mode) => commandableOutputs.map(f => {
-        const { instVar, fieldPath } = splitInstanceAndField(f.fullPath || f.cExpr);
-        const prefix = instVar ? `${instVar}.` : '';
         const value = mode === 'force' ? `force_value_${f.cField}` : `write_value_${f.cField}`;
         const active = mode === 'force' ? `force_active_${f.cField}` : `write_pending_${f.cField}`;
         const valExpr = f.isBool ? `(${value} ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))` : value;
         const assignment = f.accessKind === 'global'
             ? `*(__GET_GLOBAL_${f.globalName}()) = ${valExpr};`
-            : `__SET_VAR(${prefix},${fieldPath},,${valExpr});`;
+            : buildSetVarStatement(f, valExpr);
         return `    if (${active}) { ${assignment} }`;
     }).join('\n');
 

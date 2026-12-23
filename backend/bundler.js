@@ -205,6 +205,31 @@ function extractVariableDeclarations(stFilesContent) {
     return Array.from(unique.values());
 }
 
+
+/** Extract IEC STRUCT definitions for runtime watch expansion. */
+function extractStructuredTypes(stFilesContent) {
+    const clean = maskStStrings(stripStComments(stFilesContent));
+    const types = {};
+    const re = /\bTYPE\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*STRUCT\b([\s\S]*?)\bEND_STRUCT\s*;\s*END_TYPE\b/gi;
+    let match;
+    while ((match = re.exec(clean))) {
+        const fields = [];
+        for (const raw of match[2].split(';')) {
+            const statement = raw.trim();
+            if (!statement) continue;
+            const colon = statement.indexOf(':');
+            if (colon < 1) continue;
+            const names = statement.slice(0, colon).split(',').map(x => x.trim());
+            const type = statement.slice(colon + 1).split(/:=/)[0].trim().replace(/\s+/g, ' ').toUpperCase();
+            for (const name of names) {
+                if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) fields.push({ name: name.toUpperCase(), type });
+            }
+        }
+        types[match[1].toUpperCase()] = fields;
+    }
+    return types;
+}
+
 function escapeStComment(txt) {
     return String(txt || '').replace(/\(\*/g, '( *').replace(/\*\)/g, '* )');
 }
@@ -714,6 +739,7 @@ function bundleStProject(projectDir, outputBundlePath) {
     const compilerBundleText = stripStComments(fullBundleText);
     const retainVarNames = extractRetainVarNames(compilerBundleText);
     const variableDeclarations = extractVariableDeclarations(compilerBundleText);
+    const structuredTypes = extractStructuredTypes(compilerBundleText);
 
     fs.mkdirSync(path.dirname(outputBundlePath), { recursive: true });
     fs.writeFileSync(outputBundlePath, compilerBundleText, 'utf-8');
@@ -724,7 +750,8 @@ function bundleStProject(projectDir, outputBundlePath) {
         gvlFilesCount: gvlFiles.length,
         lineMap,
         retainVarNames,
-        variableDeclarations
+        variableDeclarations,
+        structuredTypes
     };
 }
 
@@ -787,6 +814,7 @@ module.exports = {
     extractRetainVarNames,
     stripStComments,
     extractVariableDeclarations,
+    extractStructuredTypes,
     extractGvlBlocks,
     parseAndTranspileSource,
     transpileSfcToSt,
