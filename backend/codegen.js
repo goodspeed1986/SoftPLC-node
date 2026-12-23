@@ -125,6 +125,18 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         declarationsByName.get(key).push(declaration);
     }
     const pouTypeByInstance = new Map();
+    const pouInstancesByType = new Map();
+
+    const registerPouInstancePath = (instancePath, pouType) => {
+        const normalizedPath = String(instancePath || '').trim().toUpperCase();
+        const normalizedType = String(pouType || '').trim().toUpperCase();
+        if (!normalizedPath || !normalizedType) return;
+        const parts = normalizedPath.split('.');
+        if (parts.length !== 3) return;
+        pouTypeByInstance.set(`${parts[1]}__${parts[2]}`, normalizedType);
+        if (!pouInstancesByType.has(normalizedType)) pouInstancesByType.set(normalizedType, new Set());
+        pouInstancesByType.get(normalizedType).add(normalizedPath);
+    };
 
     // Предварительный проход: VARIABLES.csv обычно выводит FB раньше VAR,
     // но связывание не должно зависеть от порядка строк в CSV.
@@ -136,7 +148,7 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         const parts = instPath.split('.');
         if (parts.length === 3 && pouType) {
             externStructs.set(`${parts[1]}__${parts[2]}`, pouType);
-            pouTypeByInstance.set(`${parts[1]}__${parts[2]}`, pouType);
+            registerPouInstancePath(instPath, pouType);
         }
     }
 
@@ -155,6 +167,7 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
             const parts = instPath.split('.');
             if (parts.length === 3 && pouType) {
                 externStructs.set(`${parts[1]}__${parts[2]}`, pouType);
+                registerPouInstancePath(instPath, pouType);
             }
             continue;
         }
@@ -168,7 +181,7 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
 
         if (kind === 'FB' && parts.length === 3 && iecType) {
             externStructs.set(`${parts[1]}__${parts[2]}`, iecType);
-            pouTypeByInstance.set(`${parts[1]}__${parts[2]}`, iecType.toUpperCase());
+            registerPouInstancePath(fullPath, iecType);
             continue;
         }
 
@@ -177,8 +190,29 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         const typeInfo = TYPE_MAP[iecType];
         if (!typeInfo) continue;
 
+        const ownerType = parts.length >= 4
+            ? pouTypeByInstance.get(`${parts[1]}__${parts[2]}`)
+            : null;
         const relParts = parts.slice(3);
         if (relParts.length === 0) continue;
+
+        // MatIEC can emit malformed flat VAR rows for ARRAY OF STRUCT values:
+        // e.g. MAIN.ENABLED / MAIN.VALUE instead of MYTEST[1].ENABLED.
+        // When the POU declarations are available, accept direct POU members
+        // only if they really exist in that POU. Nested FB members remain valid
+        // and are handled below (relParts.length > 1).
+        if (ownerType && relParts.length === 1) {
+            const ownerDeclarations = declarations.filter(d =>
+                String(d.scopeKind || '').toLowerCase() === 'pou' &&
+                String(d.pouName || '').trim().toUpperCase() === ownerType
+            );
+            if (ownerDeclarations.length > 0) {
+                const declaredDirectMember = ownerDeclarations.some(d =>
+                    String(d.name || '').trim().toUpperCase() === relParts[0]
+                );
+                if (!declaredDirectMember) continue;
+            }
+        }
 
         const leafName = relParts[relParts.length - 1];
         // Export FB internals as scalar telemetry fields as well. The online
@@ -191,15 +225,20 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
             retainUpper.has(shortName) ||
             retainUpper.has(fullPath);
 
-        const ownerType = parts.length >= 4
-            ? pouTypeByInstance.get(`${parts[1]}__${parts[2]}`)
-            : null;
         const namedDeclarations = declarationsByName.get(leafName) || [];
         let declaration = null;
         if (ownerType) {
-            declaration = namedDeclarations.find(d => d.pouName === ownerType) || null;
-        } else if (namedDeclarations.length === 1) {
-            declaration = namedDeclarations[0];
+            declaration = namedDeclarations.find(d =>
+                String(d.scopeKind || '').toLowerCase() === 'pou' &&
+                String(d.pouName || '').trim().toUpperCase() === ownerType &&
+                String(d.name || '').trim().toUpperCase() === leafName
+            ) || null;
+        } else {
+            const directDeclarations = namedDeclarations.filter(d =>
+                String(d.scopeKind || '').toLowerCase() === 'pou' &&
+                String(d.name || '').trim().toUpperCase() === leafName
+            );
+            if (directDeclarations.length === 1) declaration = directDeclarations[0];
         }
 
         // Семантика IEC-декларации приоритетнее соглашения IN_/OUT_.
@@ -263,17 +302,11 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
     // Reconstruct telemetry leaves from IEC declarations and STRUCT definitions,
     // but address them through the generated MatIEC instance C object.
     const existingPaths = new Set(outputs.map(x => String(x.fullPath || '').toUpperCase()));
+    // Include both PROGRAM instances (three-column records) and FB instances.
+    // MatIEC CSV ordering and record kind differ between compiler versions.
     const instancesByPou = new Map();
-    for (const rawLine of lines) {
-        const cols = rawLine.split(';').map(c => c.trim());
-        if (cols.length < 5 || String(cols[1]).toUpperCase() !== 'FB') continue;
-        const full = String(cols[2] || cols[3] || '').toUpperCase();
-        const type = String(cols[5] || cols[4] || '').toUpperCase();
-        if (!full || !type) continue;
-        const parts = full.split('.');
-        if (parts.length !== 3) continue;
-        if (!instancesByPou.has(type)) instancesByPou.set(type, []);
-        instancesByPou.get(type).push(full);
+    for (const [typeName, paths] of pouInstancesByType.entries()) {
+        instancesByPou.set(typeName, Array.from(paths));
     }
 
     const typeDefs = structuredTypes && typeof structuredTypes === 'object' ? structuredTypes : {};
@@ -291,14 +324,19 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         let rest = String(typeText || '').trim();
         const dimensions = [];
         while (/^ARRAY\s*\[/i.test(rest)) {
-            const m = rest.match(/^ARRAY\s*\[\s*(-?\d+)\s*\.\.\s*(-?\d+)\s*\]\s+OF\s+(.+)$/i);
+            const m = rest.match(/^ARRAY\s*\[\s*([^\]]+)\s*\]\s+OF\s+(.+)$/i);
             if (!m) return null;
-            const lo = Number(m[1]);
-            const hi = Number(m[2]);
-            if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || hi < lo) return null;
-            if (hi - lo + 1 > 256) return null;
-            dimensions.push({ lo, hi });
-            rest = m[3].trim();
+            const bounds = m[1].split(',').map(x => x.trim());
+            for (const bound of bounds) {
+                const range = bound.match(/^(-?\d+)\s*\.\.\s*(-?\d+)$/);
+                if (!range) return null;
+                const lo = Number(range[1]);
+                const hi = Number(range[2]);
+                if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || hi < lo) return null;
+                if (hi - lo + 1 > 256) return null;
+                dimensions.push({ lo, hi });
+            }
+            rest = m[2].trim();
         }
         return dimensions.length ? { dimensions, elementType: rest.toUpperCase() } : {
             dimensions: [], elementType: rest.toUpperCase()
@@ -313,10 +351,10 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         const out = [];
 
         const expandAt = (dimIndex, fullBase, memberBase, nextDepth) => {
-            if (generatedLeaves + out.length >= maxLeaves) return;
+            if (generatedLeaves >= maxLeaves) return;
             if (dimIndex < dimensions.length) {
                 const { lo, hi } = dimensions[dimIndex];
-                for (let n = lo; n <= hi && generatedLeaves + out.length < maxLeaves; n++) {
+                for (let n = lo; n <= hi && generatedLeaves < maxLeaves; n++) {
                     const cIndex = `.table[(${n}) - (${lo})]`;
                     expandAt(
                         dimIndex + 1,
@@ -337,6 +375,7 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
                     cMember: memberBase || '',
                     iecType: elementType
                 });
+                generatedLeaves++;
                 return;
             }
 
@@ -347,7 +386,7 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
             nextStack.add(elementType);
 
             for (const field of fields) {
-                if (generatedLeaves + out.length >= maxLeaves) break;
+                if (generatedLeaves >= maxLeaves) break;
                 const fieldName = String(field.name || '').trim().toUpperCase();
                 const fieldType = String(field.type || '').trim().toUpperCase();
                 if (!fieldName || !fieldType) continue;
@@ -364,7 +403,6 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         };
 
         expandAt(0, fullPath, cMember, depth);
-        generatedLeaves += out.length;
         return out;
     };
 
@@ -401,7 +439,6 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
 
             for (const leaf of leaves) {
                 const normalizedPath = leaf.fullPath.toUpperCase();
-                if (existingPaths.has(normalizedPath)) continue;
                 const typeInfo = TYPE_MAP[leaf.iecType];
                 if (!typeInfo) continue;
 
@@ -433,6 +470,18 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
                     isRetain: !!declaration.isRetain,
                     ...typeInfo
                 };
+                // If MatIEC already exported this array/STRUCT leaf as a flat VAR
+                // row, replace that entry: its plain cExpr would address `.table`
+                // incorrectly and can produce `field not found` in TinyCC.
+                const outputIndex = outputs.findIndex(x =>
+                    String(x.fullPath || '').toUpperCase() === normalizedPath
+                );
+                if (outputIndex >= 0) outputs.splice(outputIndex, 1);
+                for (let inputIndex = inputs.length - 1; inputIndex >= 0; inputIndex--) {
+                    if (String(inputs[inputIndex].fullPath || '').toUpperCase() === normalizedPath) {
+                        inputs.splice(inputIndex, 1);
+                    }
+                }
                 outputs.push(item);
                 if (!item.isTime && (item.isRetain || item.varClass === 'IN' || item.varClass === 'IN_OUT')) {
                     inputs.push({ ...item, cField: `var_in_${idx}` });
