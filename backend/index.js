@@ -1,4 +1,5 @@
 const { execFileSync } = require('child_process');
+const { performance } = require('perf_hooks');
 const path = require('path');
 const fs = require('fs');
 const koffi = require('koffi');
@@ -127,27 +128,65 @@ class SoftPlcEngine {
 
         // Не удаляем workDir целиком: там может находиться загруженная DLL/.so.
         // Выходные библиотеки версионируются, старую удаляем только после stop().
-        const bundleInfo = bundleStProject(projectDir, bundlePath);
+        const compileStarted = performance.now();
+        let phaseStarted = compileStarted;
+        const phaseTimes = {};
+        const elapsed = () => Math.max(0, performance.now() - compileStarted);
+        const logFailure = (phase, err) => {
+            const totalMs = elapsed();
+            console.error(`[Compile] FAILED phase=${phase} total=${totalMs.toFixed(1)} ms`);
+            if (phaseTimes.bundle != null) console.error(`[Compile]   bundle=${phaseTimes.bundle.toFixed(1)} ms`);
+            if (phaseTimes.matiec != null) console.error(`[Compile]   matiec=${phaseTimes.matiec.toFixed(1)} ms`);
+            if (phaseTimes.codegen != null) console.error(`[Compile]   codegen=${phaseTimes.codegen.toFixed(1)} ms`);
+            if (phaseTimes.tinycc != null) console.error(`[Compile]   tinycc=${phaseTimes.tinycc.toFixed(1)} ms`);
+            console.error(`[Compile]   ${err && err.message ? err.message : String(err)}`);
+        };
+        console.log(`[Compile] START generation=${this._buildVersion} project=${path.basename(projectDir)}`);
 
+        let bundleInfo;
+        try {
+            bundleInfo = bundleStProject(projectDir, bundlePath);
+            phaseTimes.bundle = performance.now() - phaseStarted;
+        } catch (err) {
+            phaseTimes.bundle = performance.now() - phaseStarted;
+            logFailure('bundle', err);
+            throw err;
+        }
+
+        phaseStarted = performance.now();
         try {
             execFileSync(this.iec2cBin, ['-I', this.matiecLib, bundlePath], {
                 cwd: this.workDir,
                 stdio: ['ignore', 'pipe', 'pipe']
             });
         } catch (err) {
+            phaseTimes.matiec = performance.now() - phaseStarted;
             const rawStderr = err.stderr ? err.stderr.toString('utf-8') : err.message;
-            throw new Error(`Ошибка компиляции МЭК:\n${formatCompilerErrors(rawStderr, bundleInfo.lineMap)}`);
+            const wrapped = new Error(`Ошибка компиляции МЭК:\n${formatCompilerErrors(rawStderr, bundleInfo.lineMap)}`);
+            logFailure('matiec', wrapped);
+            throw wrapped;
         }
+        phaseTimes.matiec = performance.now() - phaseStarted;
 
+        phaseStarted = performance.now();
         const csvPath = path.join(this.workDir, 'VARIABLES.csv');
-        const meta = parseVariablesCsv(csvPath, bundleInfo.retainVarNames, bundleInfo.variableDeclarations, bundleInfo.structuredTypes, previousMeta);
-        generateCRuntime(meta, cRuntimePath);
+        try {
+            const meta = parseVariablesCsv(csvPath, bundleInfo.retainVarNames, bundleInfo.variableDeclarations, bundleInfo.structuredTypes, previousMeta);
+            meta.generation = this._buildVersion;
+            generateCRuntime(meta, cRuntimePath, { generation: this._buildVersion });
 
-        fs.writeFileSync(
-            globalsCPath,
-            '#include "iec_std_lib.h"\nIEC_TIME __CURRENT_TIME = {0, 0};\n',
-            'utf-8'
-        );
+            fs.writeFileSync(
+                globalsCPath,
+                '#include "iec_std_lib.h"\nIEC_TIME __CURRENT_TIME = {0, 0};\n',
+                'utf-8'
+            );
+            phaseTimes.codegen = performance.now() - phaseStarted;
+            var compiledMeta = meta;
+        } catch (err) {
+            phaseTimes.codegen = performance.now() - phaseStarted;
+            logFailure('codegen', err);
+            throw err;
+        }
 
         // TinyCC: -B указывает на tcc_runtime (stddef.h, libtcc1.a)
         const tccArgs = [];
@@ -180,14 +219,22 @@ class SoftPlcEngine {
             '-o', outLibPath
         );
 
+        phaseStarted = performance.now();
         try {
             execFileSync(this.tccBin, tccArgs, { cwd: this.workDir, stdio: ['ignore', 'pipe', 'pipe'] });
+            phaseTimes.tinycc = performance.now() - phaseStarted;
         } catch (err) {
+            phaseTimes.tinycc = performance.now() - phaseStarted;
             const rawStderr = err.stderr ? err.stderr.toString('utf-8') : err.message;
-            throw new Error(`Ошибка компиляции C (TinyCC):\n${rawStderr}`);
+            const wrapped = new Error(`Ошибка компиляции C (TinyCC):\n${rawStderr}`);
+            logFailure('tinycc', wrapped);
+            throw wrapped;
         }
 
-        return { outLibPath, meta };
+        const totalMs = elapsed();
+        const format = ms => `${(ms / 1000).toFixed(3)} s`;
+        console.log(`[Compile] OK generation=${this._buildVersion} total=${format(totalMs)} | bundle=${format(phaseTimes.bundle)} | MatIEC=${format(phaseTimes.matiec)} | Codegen=${format(phaseTimes.codegen)} | TinyCC=${format(phaseTimes.tinycc)}`);
+        return { outLibPath, meta: compiledMeta };
     }
 
     _bindLibrary(libPath) {
@@ -202,6 +249,10 @@ class SoftPlcEngine {
                 plc_is_running: lib.func('int plc_is_running()'),
                 plc_shm_lock: lib.func('void plc_shm_lock()'),
                 plc_shm_unlock: lib.func('void plc_shm_unlock()'),
+                plc_shm_get_abi_version: lib.func('uint32_t plc_shm_get_abi_version()'),
+                plc_shm_get_header_size: lib.func('uint32_t plc_shm_get_header_size()'),
+                plc_shm_get_generation: lib.func('uint32_t plc_shm_get_generation()'),
+                plc_shm_validate: lib.func('int plc_shm_validate(void* ptr, uint32_t buffer_size)'),
                 plc_shm_get_descriptor_count: lib.func('uint32_t plc_shm_get_descriptor_count()'),
                 plc_shm_get_required_size: lib.func('uint32_t plc_shm_get_required_size()')
             };

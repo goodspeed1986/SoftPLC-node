@@ -580,8 +580,8 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         return (originalOutputOrder.get(a) || 0) - (originalOutputOrder.get(b) || 0);
     });
 
-    // Первые 32 байта — системный заголовок + диагностика
-    let offset = 32;
+    // Первые 64 байта — фиксированный ABI-заголовок и диагностика.
+    let offset = 64;
     const structFields = [];
 
     const placeField = (field) => {
@@ -757,6 +757,7 @@ static void run_plc_cycle_loop(void) {
         bool running_now = is_running;
         bool paused_now = is_paused;
         thread_ack_paused = paused_now;
+        if (paused_now && shm) shm->runtime_state = PLC_SHM_STATE_PAUSED;
         plc_shm_unlock();
         if (!running_now) break;
         if (paused_now) {
@@ -848,28 +849,43 @@ EXPORT void plc_start(void *shared_buffer_ptr, unsigned long start_tick) {
     if (!shared_buffer_ptr) return;
     (void)get_monotonic_ns();
     plc_shm_attach(shared_buffer_ptr);
+    if (!plc_shm_header()) return; /* refuse to start on an invalid ABI/header */
     plc_shm_lock();
     if (is_running || thread_started) { plc_shm_unlock(); return; }
     is_running = true;
     is_paused = false;
     thread_ack_paused = false;
+    PlcSharedMemory *shm = plc_shm_header();
+    if (shm) shm->runtime_state = PLC_SHM_STATE_RUNNING;
     plc_shm_unlock();
 
     current_tick = start_tick;
     plc_init_only(shared_buffer_ptr);
+    plc_shm_lock();
+    PlcSharedMemory *initialized_shm = plc_shm_header();
+    if (initialized_shm) initialized_shm->runtime_state = PLC_SHM_STATE_RUNNING;
+    plc_shm_unlock();
 #ifdef _WIN32
     plc_thread = CreateThread(NULL, 0, thread_entry, NULL, 0, NULL);
     if (plc_thread) {
         plc_shm_lock(); thread_started = true; plc_shm_unlock();
         SetThreadPriority(plc_thread, THREAD_PRIORITY_HIGHEST);
     } else {
-        plc_shm_lock(); is_running = false; plc_shm_unlock();
+        plc_shm_lock();
+        is_running = false;
+        PlcSharedMemory *failed_shm = plc_shm_header();
+        if (failed_shm) failed_shm->runtime_state = PLC_SHM_STATE_STOPPED;
+        plc_shm_unlock();
     }
 #else
     if (pthread_create(&plc_thread, NULL, thread_entry, NULL) == 0) {
         plc_shm_lock(); thread_started = true; plc_shm_unlock();
     } else {
-        plc_shm_lock(); is_running = false; plc_shm_unlock();
+        plc_shm_lock();
+        is_running = false;
+        PlcSharedMemory *failed_shm = plc_shm_header();
+        if (failed_shm) failed_shm->runtime_state = PLC_SHM_STATE_STOPPED;
+        plc_shm_unlock();
     }
 #endif
 }
@@ -903,7 +919,11 @@ EXPORT int plc_pause(void) {
 }
 
 EXPORT void plc_resume(void) {
-    plc_shm_lock(); is_paused = false; thread_ack_paused = false; plc_shm_unlock();
+    plc_shm_lock();
+    is_paused = false; thread_ack_paused = false;
+    PlcSharedMemory *shm = plc_shm_header();
+    if (shm) shm->runtime_state = PLC_SHM_STATE_RUNNING;
+    plc_shm_unlock();
 }
 EXPORT int plc_is_running(void) {
     plc_shm_lock(); int r = (is_running && thread_started) ? 1 : 0; plc_shm_unlock(); return r;
@@ -916,6 +936,8 @@ EXPORT void plc_stop(void) {
     is_running = false;
     is_paused = false;
     bool join_thread = thread_started;
+    PlcSharedMemory *shm = plc_shm_header();
+    if (shm) shm->runtime_state = PLC_SHM_STATE_STOPPED;
     plc_shm_unlock();
 #ifdef _WIN32
     if (join_thread && plc_thread) {
@@ -945,20 +967,35 @@ EXPORT void plc_stop(void) {
   #endif
 #endif
 
+#define PLC_SHM_MAGIC 0x534F4654U /* "SOFT" */
+#define PLC_SHM_ABI_VERSION 2U
+#define PLC_SHM_HEADER_SIZE 64U
 #define PLC_NO_OFFSET UINT32_MAX
 #define PLC_TYPE_RAW 0U
 #define PLC_TYPE_BOOL 1U
 #define PLC_TYPE_TIME 2U
+#define PLC_SHM_STATE_INITIALIZED 1U
+#define PLC_SHM_STATE_RUNNING 2U
+#define PLC_SHM_STATE_PAUSED 3U
+#define PLC_SHM_STATE_STOPPED 4U
 
 typedef struct {
-    volatile uint32_t out_seq;
-    volatile uint32_t in_seq;
-    volatile uint32_t last_scan_us;
-    volatile uint32_t max_scan_us;
-    volatile uint32_t overrun_count;
-    volatile uint32_t target_cycle_us;
-    volatile int32_t last_jitter_us;
-    volatile uint32_t cmd_flags;
+    uint32_t magic;                 /* 0: PLC_SHM_MAGIC */
+    uint32_t abi_version;           /* 4: protocol version */
+    uint32_t header_size;           /* 8: bytes reserved for this header */
+    uint32_t total_size;            /* 12: complete SharedArrayBuffer size */
+    uint32_t descriptor_count;      /* 16: number of PlcVariableDescriptor rows */
+    uint32_t generation;            /* 20: compiled PLC generation */
+    volatile uint32_t out_seq;      /* 24: completed output snapshot sequence */
+    volatile uint32_t in_seq;       /* 28: published input snapshot sequence */
+    volatile uint32_t last_scan_us; /* 32 */
+    volatile uint32_t max_scan_us;  /* 36 */
+    volatile uint32_t overrun_count;/* 40 */
+    volatile uint32_t target_cycle_us; /* 44 */
+    volatile int32_t last_jitter_us;/* 48 */
+    volatile uint32_t cmd_flags;    /* 52: diagnostics/restore commands */
+    volatile uint32_t runtime_state;/* 56 */
+    uint32_t reserved;              /* 60 */
 } PlcSharedMemory;
 
 typedef struct {
@@ -982,9 +1019,14 @@ typedef struct {
 extern PlcVariableDescriptor plc_variable_descriptors[];
 extern const uint32_t plc_variable_descriptor_count;
 extern const uint32_t plc_shm_required_size;
+extern const uint32_t plc_shm_generation;
 
+PLC_EXPORT uint32_t plc_shm_get_abi_version(void);
+PLC_EXPORT uint32_t plc_shm_get_header_size(void);
+PLC_EXPORT uint32_t plc_shm_get_generation(void);
 PLC_EXPORT uint32_t plc_shm_get_descriptor_count(void);
 PLC_EXPORT uint32_t plc_shm_get_required_size(void);
+PLC_EXPORT int plc_shm_validate(void *shared_buffer_ptr, uint32_t buffer_size);
 PLC_EXPORT void plc_shm_lock(void);
 PLC_EXPORT void plc_shm_unlock(void);
 PLC_EXPORT void plc_shm_attach(void *shared_buffer_ptr);
@@ -1027,15 +1069,31 @@ extern void plc_variables_init(void);
 
 PLC_EXPORT void plc_shm_lock(void) { SHM_LOCK(); }
 PLC_EXPORT void plc_shm_unlock(void) { SHM_UNLOCK(); }
-PLC_EXPORT void plc_shm_attach(void *ptr) {
-    plc_variables_init();
-    g_shm = (PlcSharedMemory *)ptr;
-    g_last_in_seq = 0;
-}
-PLC_EXPORT void plc_shm_detach(void) { g_shm = NULL; g_last_in_seq = 0; }
-PLC_EXPORT PlcSharedMemory *plc_shm_header(void) { return g_shm; }
+PLC_EXPORT uint32_t plc_shm_get_abi_version(void) { return PLC_SHM_ABI_VERSION; }
+PLC_EXPORT uint32_t plc_shm_get_header_size(void) { return PLC_SHM_HEADER_SIZE; }
+PLC_EXPORT uint32_t plc_shm_get_generation(void) { return plc_shm_generation; }
 PLC_EXPORT uint32_t plc_shm_get_descriptor_count(void) { return plc_variable_descriptor_count; }
 PLC_EXPORT uint32_t plc_shm_get_required_size(void) { return plc_shm_required_size; }
+PLC_EXPORT int plc_shm_validate(void *ptr, uint32_t buffer_size) {
+    if (!ptr || buffer_size < PLC_SHM_HEADER_SIZE) return 0;
+    const PlcSharedMemory *h = (const PlcSharedMemory *)ptr;
+    if (h->magic != PLC_SHM_MAGIC || h->abi_version != PLC_SHM_ABI_VERSION) return 0;
+    if (h->header_size != PLC_SHM_HEADER_SIZE || h->total_size != plc_shm_required_size) return 0;
+    if (h->total_size > buffer_size || h->descriptor_count != plc_variable_descriptor_count) return 0;
+    if (h->generation != plc_shm_generation) return 0;
+    return 1;
+}
+PLC_EXPORT void plc_shm_attach(void *ptr) {
+    plc_variables_init();
+    g_shm = plc_shm_validate(ptr, plc_shm_required_size) ? (PlcSharedMemory *)ptr : NULL;
+    g_last_in_seq = 0;
+    if (g_shm) g_shm->runtime_state = PLC_SHM_STATE_INITIALIZED;
+}
+PLC_EXPORT void plc_shm_detach(void) {
+    if (g_shm) g_shm->runtime_state = PLC_SHM_STATE_STOPPED;
+    g_shm = NULL; g_last_in_seq = 0;
+}
+PLC_EXPORT PlcSharedMemory *plc_shm_header(void) { return g_shm; }
 
 static uint8_t *shm_bytes(void) { return (uint8_t *)g_shm; }
 static uint8_t *at_offset(uint32_t offset) {
@@ -1218,6 +1276,7 @@ ${descriptorRows}
 };
 const uint32_t plc_variable_descriptor_count = (uint32_t)(sizeof(plc_variable_descriptors) / sizeof(plc_variable_descriptors[0]));
 const uint32_t plc_shm_required_size = ${meta.totalSize}U;
+const uint32_t plc_shm_generation = ${Number(options.generation || meta.generation || 1)}U;
 
 void plc_variables_init(void) {
 ${globalInitLines.join('\n') || '    /* No global IEC variables in this project. */'}
@@ -1259,20 +1318,13 @@ function createMemoryBridge(meta, fns, existingSab = null) {
         throw new Error('Native shared-memory lock functions are not bound');
     }
 
-    const hasDescriptorAbi = typeof fns.plc_shm_get_descriptor_count === 'function' &&
-        typeof fns.plc_shm_get_required_size === 'function';
-    if (hasDescriptorAbi) {
-        const nativeDescriptorCount = Number(fns.plc_shm_get_descriptor_count());
-        const nativeRequiredSize = Number(fns.plc_shm_get_required_size());
-        if (nativeDescriptorCount !== (meta.outputs || []).length) {
-            throw new Error(`PLC descriptor ABI mismatch: native=${nativeDescriptorCount}, JS=${(meta.outputs || []).length}`);
-        }
-        if (nativeRequiredSize !== meta.totalSize) {
-            throw new Error(`PLC shared-memory layout mismatch: native=${nativeRequiredSize}, JS=${meta.totalSize}`);
-        }
-    } else if (typeof fns.plc_shm_get_descriptor_count === 'function' ||
-        typeof fns.plc_shm_get_required_size === 'function') {
-        throw new Error('Native PLC library exposes an incomplete descriptor-table ABI');
+    const abiFns = [
+        'plc_shm_get_abi_version', 'plc_shm_get_header_size', 'plc_shm_get_generation',
+        'plc_shm_get_descriptor_count', 'plc_shm_get_required_size', 'plc_shm_validate'
+    ];
+    const hasDescriptorAbi = abiFns.every(name => typeof fns[name] === 'function');
+    if (!hasDescriptorAbi) {
+        throw new Error('Native PLC library exposes an incomplete Shared Memory ABI v2');
     }
 
     const sab = existingSab || new SharedArrayBuffer(meta.totalSize);
@@ -1281,6 +1333,53 @@ function createMemoryBridge(meta, fns, existingSab = null) {
     }
     const sharedBuf = Buffer.from(sab);
     const dataView = new DataView(sab);
+    const abiVersion = 2;
+    const headerSize = 64;
+    const generation = Number(meta.generation || 1);
+    const descriptorCount = (meta.outputs || []).length;
+
+    const nativeAbiVersion = Number(fns.plc_shm_get_abi_version());
+    const nativeHeaderSize = Number(fns.plc_shm_get_header_size());
+    const nativeGeneration = Number(fns.plc_shm_get_generation());
+    const nativeDescriptorCount = Number(fns.plc_shm_get_descriptor_count());
+    const nativeRequiredSize = Number(fns.plc_shm_get_required_size());
+    if (nativeAbiVersion !== abiVersion) {
+        throw new Error(`PLC Shared Memory ABI version mismatch: native=${nativeAbiVersion}, JS=${abiVersion}`);
+    }
+    if (nativeHeaderSize !== headerSize) {
+        throw new Error(`PLC Shared Memory header mismatch: native=${nativeHeaderSize}, JS=${headerSize}`);
+    }
+    if (nativeGeneration !== generation) {
+        throw new Error(`PLC generation mismatch: native=${nativeGeneration}, JS=${generation}`);
+    }
+    if (nativeDescriptorCount !== descriptorCount) {
+        throw new Error(`PLC descriptor ABI mismatch: native=${nativeDescriptorCount}, JS=${descriptorCount}`);
+    }
+    if (nativeRequiredSize !== meta.totalSize) {
+        throw new Error(`PLC shared-memory layout mismatch: native=${nativeRequiredSize}, JS=${meta.totalSize}`);
+    }
+
+    // Initialize only the fixed header. Variable/command slots are deliberately
+    // preserved when an identical layout is reused during Online Change.
+    dataView.setUint32(0, 0x534F4654, true);
+    dataView.setUint32(4, abiVersion, true);
+    dataView.setUint32(8, headerSize, true);
+    dataView.setUint32(12, meta.totalSize, true);
+    dataView.setUint32(16, descriptorCount, true);
+    dataView.setUint32(20, generation, true);
+    dataView.setUint32(24, 0, true); // out_seq
+    dataView.setUint32(28, 0, true); // in_seq
+    dataView.setUint32(32, 0, true); // last_scan_us
+    dataView.setUint32(36, 0, true); // max_scan_us
+    dataView.setUint32(40, 0, true); // overrun_count
+    dataView.setUint32(44, 0, true); // target_cycle_us
+    dataView.setInt32(48, 0, true);  // last_jitter_us
+    dataView.setUint32(52, 0, true); // cmd_flags
+    dataView.setUint32(56, 1, true); // runtime_state = initialized
+    dataView.setUint32(60, 0, true); // reserved
+    if (Number(fns.plc_shm_validate(sharedBuf, sab.byteLength)) !== 1) {
+        throw new Error('PLC Shared Memory header validation failed (magic/version/size/generation/descriptors)');
+    }
     const commandable = (meta.outputs || []).filter(f => !f.isTime);
     const byName = new Map();
     for (const field of commandable) {
@@ -1305,13 +1404,16 @@ function createMemoryBridge(meta, fns, existingSab = null) {
 
     function readHeader() {
         return withLock(() => ({
-            outSeq: dataView.getUint32(0, true),
-            inSeq: dataView.getUint32(4, true),
-            lastScanUs: dataView.getUint32(8, true),
-            maxScanUs: dataView.getUint32(12, true),
-            overrunCount: dataView.getUint32(16, true),
-            targetCycleUs: dataView.getUint32(20, true),
-            lastJitterUs: dataView.getInt32(24, true)
+            outSeq: dataView.getUint32(24, true),
+            inSeq: dataView.getUint32(28, true),
+            lastScanUs: dataView.getUint32(32, true),
+            maxScanUs: dataView.getUint32(36, true),
+            overrunCount: dataView.getUint32(40, true),
+            targetCycleUs: dataView.getUint32(44, true),
+            lastJitterUs: dataView.getInt32(48, true),
+            runtimeState: dataView.getUint32(56, true),
+            abiVersion: dataView.getUint32(4, true),
+            generation: dataView.getUint32(20, true)
         }));
     }
 
@@ -1339,8 +1441,8 @@ function createMemoryBridge(meta, fns, existingSab = null) {
                 }
                 // One sequence increment publishes one coherent input snapshot.
                 if (written > 0) {
-                    const seq = dataView.getUint32(4, true);
-                    dataView.setUint32(4, (seq + 2) >>> 0, true);
+                    const seq = dataView.getUint32(28, true);
+                    dataView.setUint32(28, (seq + 2) >>> 0, true);
                 }
                 return written;
             });
@@ -1425,7 +1527,7 @@ function createMemoryBridge(meta, fns, existingSab = null) {
                 let skipped = 0;
                 // Clear the global staged-restore bit before publishing this snapshot.
                 // Bit 0 (diagnostic reset) is owned by a different command path.
-                dataView.setUint32(28, dataView.getUint32(28, true) & ~2, true);
+                dataView.setUint32(52, dataView.getUint32(52, true) & ~2, true);
                 for (const field of meta.outputs || []) {
                     if (field.isTime) continue;
                     dataView.setUint8(field.restoreFlagOffset, 0);
@@ -1444,8 +1546,8 @@ function createMemoryBridge(meta, fns, existingSab = null) {
                     restored++;
                 }
                 if (restored > 0) {
-                    const flags = dataView.getUint32(28, true);
-                    dataView.setUint32(28, flags | 2, true);
+                    const flags = dataView.getUint32(52, true);
+                    dataView.setUint32(52, flags | 2, true);
                 }
                 return { restored, skipped };
             });
@@ -1460,13 +1562,16 @@ function createMemoryBridge(meta, fns, existingSab = null) {
                 maxScanUs: h.maxScanUs,
                 overrunCount: h.overrunCount,
                 targetCycleUs: h.targetCycleUs,
-                lastJitterUs: h.lastJitterUs
+                lastJitterUs: h.lastJitterUs,
+                runtimeState: h.runtimeState,
+                abiVersion: h.abiVersion,
+                generation: h.generation
             };
         },
 
         resetDiagnostics() {
             withLock(() => {
-                dataView.setUint32(28, dataView.getUint32(28, true) | 1, true);
+                dataView.setUint32(52, dataView.getUint32(52, true) | 1, true);
             });
         }
     };
