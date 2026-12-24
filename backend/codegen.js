@@ -136,6 +136,50 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         if (!declarationsByName.has(key)) declarationsByName.set(key, []);
         declarationsByName.get(key).push(declaration);
     }
+    const typeDefs = structuredTypes && typeof structuredTypes === 'object' ? structuredTypes : {};
+
+    // MatIEC VARIABLES.csv may expose the implementation storage of an IEC
+    // array as ordinary VAR rows, for example:
+    //   BOOLARR.value.table[0]
+    // These are not IEC variables. They are implementation details of the
+    // __DECLARE_ARRAY_TYPE_WRAPPER / __DECLARE_ARRAY_TYPE representation.
+    // Resolve the IEC declaration path (including nested STRUCT fields) before
+    // accepting such a row, so a user STRUCT field named VALUE is not discarded.
+    const isMatIECArrayStoragePath = (ownerType, relParts) => {
+        if (!ownerType || !Array.isArray(relParts) || relParts.length < 3) return false;
+        const ownerDeclarations = declarations.filter(d =>
+            String(d.scopeKind || '').toLowerCase() === 'pou' &&
+            String(d.pouName || '').trim().toUpperCase() === String(ownerType).toUpperCase()
+        );
+        let declaration = ownerDeclarations.find(d =>
+            String(d.name || '').trim().toUpperCase() === String(relParts[0] || '').toUpperCase()
+        );
+        if (!declaration) return false;
+
+        let typeName = String(declaration.iecType || '').trim().toUpperCase();
+        let pathIndex = 1;
+        const visited = new Set();
+        while (typeName && pathIndex < relParts.length) {
+            // The `value.table[index]` pair is the C/MatIEC storage layout
+            // of an IEC ARRAY wrapper, not part of its public IEC path.
+            if (/^ARRAY\s*\[/i.test(typeName)) {
+                return String(relParts[pathIndex] || '').toLowerCase() === 'value' &&
+                    /^table\[\s*-?\d+\s*\]$/i.test(String(relParts[pathIndex + 1] || ''));
+            }
+
+            const fields = typeDefs[typeName];
+            if (!Array.isArray(fields)) return false;
+            const fieldName = String(relParts[pathIndex] || '').toUpperCase();
+            const field = fields.find(f =>
+                String(f.name || '').trim().toUpperCase() === fieldName
+            );
+            if (!field) return false;
+            typeName = String(field.type || '').trim().toUpperCase();
+            pathIndex++;
+        }
+        return false;
+    };
+
     const pouInstanceTypeByPath = new Map();
     const pouInstancesByType = new Map();
 
@@ -213,6 +257,12 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
             ? fullPath.slice(ownerInstancePath.length + 1).split('.')
             : parts.slice(3);
         if (relParts.length === 0) continue;
+
+        // Drop only rows that follow a declared IEC ARRAY into MatIEC's
+        // internal `value.table[index]` storage. Composite expansion below
+        // recreates the public IEC paths (ARRAY[lowerBound]...), with the
+        // correct C addresses and stable descriptor IDs.
+        if (ownerType && isMatIECArrayStoragePath(ownerType, relParts)) continue;
 
         // MatIEC can emit malformed flat VAR rows for ARRAY OF STRUCT values:
         // e.g. MAIN.ENABLED / MAIN.VALUE instead of MYTEST[1].ENABLED.
@@ -327,7 +377,6 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         instancesByPou.set(typeName, Array.from(paths));
     }
 
-    const typeDefs = structuredTypes && typeof structuredTypes === 'object' ? structuredTypes : {};
     const maxLeaves = 4096;
     let generatedLeaves = 0;
 
