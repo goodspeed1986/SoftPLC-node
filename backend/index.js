@@ -173,6 +173,11 @@ class SoftPlcEngine {
         try {
             const meta = parseVariablesCsv(csvPath, bundleInfo.retainVarNames, bundleInfo.variableDeclarations, bundleInfo.structuredTypes, previousMeta);
             meta.generation = this._buildVersion;
+            if (Array.isArray(meta.unsupportedCompositeDeclarations) && meta.unsupportedCompositeDeclarations.length) {
+                for (const item of meta.unsupportedCompositeDeclarations) {
+                    console.warn(`[Codegen] Composite variable not exported: ${item.path} (${item.type}) — ${item.reason}`);
+                }
+            }
             generateCRuntime(meta, cRuntimePath, { generation: this._buildVersion });
 
             fs.writeFileSync(

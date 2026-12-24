@@ -110,7 +110,7 @@ test('Shared-memory bridge rejects a mismatched native descriptor ABI', () => {
 });
 
 
-test('multidimensional arrays fail closed instead of generating guessed addresses', () => {
+test('multidimensional arrays generate row-major MatIEC table accessors', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'softplc-descriptor-multidim-'));
     try {
         const csvPath = path.join(dir, 'VARIABLES.csv');
@@ -120,10 +120,15 @@ test('multidimensional arrays fail closed instead of generating guessed addresse
             ''
         ].join('\n'));
         const declarations = [
-            { name: 'GRID', pouName: 'MAIN', pouKind: 'PROGRAM', declarationKind: 'VAR', scopeKind: 'pou', direction: 'internal', iecType: 'ARRAY[1..2, 1..2] OF REAL' }
+            { name: 'GRID', pouName: 'MAIN', pouKind: 'PROGRAM', declarationKind: 'VAR', scopeKind: 'pou', direction: 'internal', iecType: 'ARRAY[1..2, -1..0] OF REAL' }
         ];
         const meta = parseVariablesCsv(csvPath, new Set(), declarations, {});
-        assert.equal(meta.outputs.some(v => v.fullPath.includes('.GRID[')), false);
+        assert.equal(meta.outputs.some(v => v.fullPath === 'STD_CONF.STD_RESSOURCE.INST_MAIN.GRID[1][-1]'), true);
+        assert.equal(meta.outputs.some(v => v.fullPath === 'STD_CONF.STD_RESSOURCE.INST_MAIN.GRID[2][0]'), true);
+        const out = path.join(dir, 'plc_runtime.c');
+        generateCRuntime(meta, out);
+        const vars = fs.readFileSync(path.join(dir, 'plc_variables.c'), 'utf8');
+        assert.match(vars, /GRID\.value\.table\[\(1\) - \(1\)\]\[\(-1\) - \(-1\)\]\.value/);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

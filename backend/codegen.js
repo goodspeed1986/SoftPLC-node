@@ -136,7 +136,7 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         if (!declarationsByName.has(key)) declarationsByName.set(key, []);
         declarationsByName.get(key).push(declaration);
     }
-    const pouTypeByInstance = new Map();
+    const pouInstanceTypeByPath = new Map();
     const pouInstancesByType = new Map();
 
     const registerPouInstancePath = (instancePath, pouType) => {
@@ -144,8 +144,10 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         const normalizedType = String(pouType || '').trim().toUpperCase();
         if (!normalizedPath || !normalizedType) return;
         const parts = normalizedPath.split('.');
-        if (parts.length !== 3) return;
-        pouTypeByInstance.set(`${parts[1]}__${parts[2]}`, normalizedType);
+        if (parts.length < 3) return;
+        // First three path components identify the MatIEC resource instance;
+        // remaining components identify nested FB instances inside that POU.
+        pouInstanceTypeByPath.set(normalizedPath, normalizedType);
         if (!pouInstancesByType.has(normalizedType)) pouInstancesByType.set(normalizedType, new Set());
         pouInstancesByType.get(normalizedType).add(normalizedPath);
     };
@@ -158,8 +160,8 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         const instPath = (cols[2] || cols[3] || '').toUpperCase();
         const pouType = ((cols[5] || cols[4]) || '').trim().toUpperCase();
         const parts = instPath.split('.');
-        if (parts.length === 3 && pouType) {
-            externStructs.set(`${parts[1]}__${parts[2]}`, pouType);
+        if (parts.length >= 3 && pouType) {
+            if (parts.length === 3) externStructs.set(`${parts[1]}__${parts[2]}`, pouType);
             registerPouInstancePath(instPath, pouType);
         }
     }
@@ -177,8 +179,8 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
             const instPath = cols[1].toUpperCase();
             const pouType = cols[2].toUpperCase();
             const parts = instPath.split('.');
-            if (parts.length === 3 && pouType) {
-                externStructs.set(`${parts[1]}__${parts[2]}`, pouType);
+            if (parts.length >= 3 && pouType) {
+                if (parts.length === 3) externStructs.set(`${parts[1]}__${parts[2]}`, pouType);
                 registerPouInstancePath(instPath, pouType);
             }
             continue;
@@ -202,10 +204,14 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         const typeInfo = TYPE_MAP[iecType];
         if (!typeInfo) continue;
 
-        const ownerType = parts.length >= 4
-            ? pouTypeByInstance.get(`${parts[1]}__${parts[2]}`)
-            : null;
-        const relParts = parts.slice(3);
+        const ownerMatches = Array.from(pouInstanceTypeByPath.entries())
+            .filter(([instancePath]) => fullPath.startsWith(`${instancePath}.`))
+            .sort((a, b) => b[0].length - a[0].length);
+        const ownerInstancePath = ownerMatches.length ? ownerMatches[0][0] : null;
+        const ownerType = ownerMatches.length ? ownerMatches[0][1] : null;
+        const relParts = ownerInstancePath
+            ? fullPath.slice(ownerInstancePath.length + 1).split('.')
+            : parts.slice(3);
         if (relParts.length === 0) continue;
 
         // MatIEC can emit malformed flat VAR rows for ARRAY OF STRUCT values:
@@ -326,47 +332,44 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
     let generatedLeaves = 0;
 
     // IEC composite declarations are expanded recursively into scalar leaves.
-    // Supported forms:
-    //   T
-    //   ARRAY[lo..hi] OF T
-    //   nested STRUCT fields
-    //   one-dimensional arrays of scalar/STRUCT, including arrays nested in STRUCTs
-    // Multidimensional and ARRAY OF ARRAY declarations fail closed in parseArrayType().
+    // Supports scalar STRUCTs, one-dimensional arrays, comma-dimension arrays,
+    // nested STRUCTs and arrays declared as STRUCT fields. Nested ARRAY OF ARRAY
+    // type layers are rejected until their exact MatIEC typedef layout is known.
+    const unsupportedCompositeDeclarations = [];
     const parseArrayType = (typeText) => {
         let rest = String(typeText || '').trim();
         const dimensions = [];
-        let arrayLayers = 0;
-        while (/^ARRAY\s*\[/i.test(rest)) {
-            arrayLayers++;
-            // The current MatIEC C-layout resolver deliberately accepts one
-            // dimension per ARRAY type. A comma-dimension or ARRAY OF ARRAY
-            // needs a different `.table[i][j]` / nested-wrapper path and must
-            // fail closed rather than publish a potentially wrong pointer.
-            if (arrayLayers > 1) return null;
-            const m = rest.match(/^ARRAY\s*\[\s*([^\]]+)\s*\]\s+OF\s+(.+)$/i);
-            if (!m) return null;
-            const bounds = m[1].split(',').map(x => x.trim());
-            if (bounds.length !== 1) return null;
-            for (const bound of bounds) {
-                const range = bound.match(/^(-?\d+)\s*\.\.\s*(-?\d+)$/);
-                if (!range) return null;
-                const lo = Number(range[1]);
-                const hi = Number(range[2]);
-                if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || hi < lo) return null;
-                if (hi - lo + 1 > 256) return null;
-                dimensions.push({ lo, hi });
-            }
-            rest = m[2].trim();
+        const m = rest.match(/^ARRAY\s*\[\s*([^\]]+)\s*\]\s+OF\s+(.+)$/i);
+        if (!m) {
+            if (/^ARRAY\b/i.test(rest)) return { unsupported: 'invalid-array-declaration' };
+            return { dimensions: [], elementType: rest.toUpperCase() };
         }
-        return dimensions.length ? { dimensions, elementType: rest.toUpperCase() } : {
-            dimensions: [], elementType: rest.toUpperCase()
-        };
+        const bounds = m[1].split(',').map(x => x.trim());
+        for (const bound of bounds) {
+            const range = bound.match(/^(-?\d+)\s*\.\.\s*(-?\d+)$/);
+            if (!range) return { unsupported: 'non-constant-array-bound' };
+            const lo = Number(range[1]);
+            const hi = Number(range[2]);
+            if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || hi < lo) {
+                return { unsupported: 'invalid-array-bound' };
+            }
+            if (hi - lo + 1 > 256) return { unsupported: 'array-dimension-over-256' };
+            dimensions.push({ lo, hi });
+        }
+        rest = m[2].trim();
+        if (/^ARRAY\b/i.test(rest)) {
+            return { unsupported: 'nested-array-of-array-requires-matiec-layout' };
+        }
+        return { dimensions, elementType: rest.toUpperCase() };
     };
 
     const expandDeclaredType = (typeText, fullPath, cRoot, cVar, cMember, stack, depth) => {
         if (depth > 16 || generatedLeaves >= maxLeaves) return [];
         const parsed = parseArrayType(typeText);
-        if (!parsed) return [];
+        if (!parsed || parsed.unsupported) {
+            if (parsed && parsed.unsupported) unsupportedCompositeDeclarations.push({ path: fullPath, type: String(typeText || ''), reason: parsed.unsupported });
+            return [];
+        }
         const { dimensions, elementType } = parsed;
         const out = [];
 
@@ -375,7 +378,9 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
             if (dimIndex < dimensions.length) {
                 const { lo, hi } = dimensions[dimIndex];
                 for (let n = lo; n <= hi && generatedLeaves < maxLeaves; n++) {
-                    const cIndex = `.table[(${n}) - (${lo})]`;
+                    const cIndex = dimIndex === 0
+                        ? `.table[(${n}) - (${lo})]`
+                        : `[(${n}) - (${lo})]`;
                     expandAt(
                         dimIndex + 1,
                         `${fullBase}[${n}]`,
@@ -414,12 +419,17 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
                 const fieldName = String(field.name || '').trim().toUpperCase();
                 const fieldType = String(field.type || '').trim().toUpperCase();
                 if (!fieldName || !fieldType) continue;
+                const parsedFieldType = parseArrayType(fieldType);
+                // A STRUCT's ARRAY field is itself an IEC wrapper generated by
+                // __DECLARE_VAR(array_type, field), so its payload lives at
+                // field.value.table[]. Scalar/STRUCT fields remain unwrapped.
+                const fieldMember = `${memberBase}.${fieldName}${parsedFieldType && parsedFieldType.dimensions && parsedFieldType.dimensions.length ? '.value' : ''}`;
                 expandDeclaredType(
                     fieldType,
                     `${fullBase}.${fieldName}`,
                     cRoot,
                     cVar,
-                    `${memberBase}.${fieldName}`,
+                    fieldMember,
                     nextStack,
                     nextDepth + 1
                 ).forEach(x => out.push(x));
@@ -437,6 +447,10 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
 
         const parsedRoot = parseArrayType(declaredType);
         if (!parsedRoot) continue;
+        if (parsedRoot.unsupported) {
+            unsupportedCompositeDeclarations.push({ path: `${declaration.pouName}.${declaration.name}`, type: declaredType, reason: parsedRoot.unsupported });
+            continue;
+        }
         const rootType = parsedRoot.elementType;
         // Scalar declarations are already collected from VARIABLES.csv.
         if (TYPE_MAP[rootType] && parsedRoot.dimensions.length === 0) continue;
@@ -447,15 +461,17 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
             const rootName = String(declaration.name || '').trim().toUpperCase();
             if (!rootName) continue;
             const parts = instancePath.split('.');
-            if (parts.length !== 3) continue;
+            if (parts.length < 3) continue;
             const cRoot = `${parts[1]}__${parts[2]}`;
+            const instanceMemberPrefix = parts.slice(3).join('.');
+            const cVar = instanceMemberPrefix ? `${instanceMemberPrefix}.${rootName}` : rootName;
             const basePath = `${instancePath}.${rootName}`;
 
             const leaves = expandDeclaredType(
                 declaredType,
                 basePath,
                 cRoot,
-                rootName,
+                cVar,
                 '',
                 new Set(),
                 0
@@ -517,47 +533,66 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
     }
 
     // Глобальные переменные CONFIGURATION объявляются в MatIEC как отдельные
-    // глобальные IEC-объекты. Для доступа используем accessor API MatIEC,
-    // а не структуру PROGRAM/FB.
+    // IEC-объекты. Для скаляров используем accessor API; составные GVL
+    // раскрываем по тем же правилам, но через указатель __GET_GLOBAL_name().
     for (const declaration of globalDeclarations) {
         const globalName = String(declaration.name || '').toUpperCase();
         const iecType = String(declaration.iecType || '').toUpperCase();
         const typeInfo = TYPE_MAP[iecType];
-        if (!globalName || !typeInfo) continue; // пока bridge поддерживает только scalar TYPE_MAP
-
-        const idx = fieldCounter++;
+        if (!globalName || !iecType) continue;
         const location = declaration.location || null;
         const direction = location && /^%I/i.test(location)
             ? 'input'
             : (location && /^%Q/i.test(location) ? 'output' : 'global');
         const fullPath = `${declaration.configurationName || 'CONFIGURATION'}.${globalName}`;
-        const item = {
-            name: globalName,
-            rawName: globalName,
-            fullPath,
-            cField: `var_out_${idx}`,
-            cExpr: `__GET_GLOBAL_${globalName}()`,
-            accessKind: 'global',
-            globalName,
-            iecType,
-            varClass: 'GLOBAL',
-            direction,
-            declarationKind: 'VAR_GLOBAL',
-            scopeKind: 'global',
-            ownerType: declaration.configurationName || null,
-            isPhysicalIoCandidate: true,
-            location,
-            isRetain: !!declaration.isRetain || retainUpper.has(globalName),
-            ...typeInfo
-        };
-        globalVariables.push(item);
-        // %I globals are real IEC input targets. Keep an independent input
-        // slot/offset: the same global is also exported through the output
-        // snapshot for diagnostics, so sharing cField would alias two SHM areas.
-        if (direction === 'input' && !item.isTime) {
-            inputs.push({ ...item, cField: `var_in_global_${idx}` });
+        const isRetain = !!declaration.isRetain || retainUpper.has(globalName);
+
+        if (typeInfo) {
+            const idx = fieldCounter++;
+            const item = {
+                name: globalName, rawName: globalName, fullPath, cField: `var_out_${idx}`,
+                cExpr: `__GET_GLOBAL_${globalName}()`, accessKind: 'global', globalName,
+                iecType, varClass: 'GLOBAL', direction, declarationKind: 'VAR_GLOBAL',
+                scopeKind: 'global', ownerType: declaration.configurationName || null,
+                isPhysicalIoCandidate: true, location, isRetain, ...typeInfo
+            };
+            globalVariables.push(item);
+            if (!item.isTime && (direction === 'input' || isRetain)) {
+                inputs.push({ ...item, cField: `var_in_global_${idx}` });
+            }
+            outputs.push(item);
+            continue;
         }
-        outputs.push(item);
+
+        const parsed = parseArrayType(iecType);
+        const rootType = parsed && !parsed.unsupported ? parsed.elementType : null;
+        if (!rootType || (!TYPE_MAP[rootType] && !Array.isArray(typeDefs[rootType]))) {
+            if (parsed && parsed.unsupported) unsupportedCompositeDeclarations.push({ path: fullPath, type: iecType, reason: parsed.unsupported });
+            continue;
+        }
+
+        const leaves = expandDeclaredType(iecType, fullPath, null, null, '', new Set(), 0);
+        for (const leaf of leaves) {
+            const leafTypeInfo = TYPE_MAP[leaf.iecType];
+            if (!leafTypeInfo) continue;
+            const idx = fieldCounter++;
+            const leafName = leaf.fullPath.split('.').pop() || globalName;
+            const item = {
+                name: leaf.fullPath.slice(fullPath.length + (leaf.fullPath === fullPath ? 0 : 1)),
+                rawName: leafName, fullPath: leaf.fullPath.toUpperCase(),
+                cField: `var_out_${idx}`, cExpr: `__GET_GLOBAL_${globalName}()`,
+                cMember: leaf.cMember || '', wrappedLeaf: !!leaf.wrappedLeaf,
+                accessKind: 'global-composite', globalName, iecType: leaf.iecType,
+                varClass: 'GLOBAL', direction, declarationKind: 'VAR_GLOBAL',
+                scopeKind: 'global', ownerType: declaration.configurationName || null,
+                isPhysicalIoCandidate: true, location, isRetain, ...leafTypeInfo
+            };
+            globalVariables.push(item);
+            if (!item.isTime && (direction === 'input' || isRetain)) {
+                inputs.push({ ...item, cField: `var_in_global_${idx}` });
+            }
+            outputs.push(item);
+        }
     }
 
     // Keep descriptor order stable across Online Change:
@@ -649,6 +684,7 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         outputs,
         allVars: outputs,
         globalVariables,
+        unsupportedCompositeDeclarations,
         variableRegistry: outputs.map(({ name, rawName, fullPath, iecType, varClass, direction,
             declarationKind, scopeKind, ownerType, isPhysicalIoCandidate, isRetain, location,
             accessKind, globalName, isTime }, descriptorIndex) => ({
@@ -1229,6 +1265,17 @@ PLC_EXPORT void plc_shm_after_cycle(void) {
         if (field.accessKind === 'global') {
             valueExpr = 'NULL';
             globalInitLines.push(`    plc_variable_descriptors[${descriptorIndex}].iec_value = (void *)${field.cExpr};`);
+        } else if (field.accessKind === 'global-composite') {
+            // __GET_GLOBAL_* is a function call and cannot appear in a static
+            // initializer. Bind the real address in plc_variables_init().
+            valueExpr = 'NULL';
+            flagsExpr = 'NULL';
+            const base = `(*${field.cExpr})${field.cMember || ''}`;
+            const valueTarget = field.wrappedLeaf ? `(${base}).value` : base;
+            globalInitLines.push(`    plc_variable_descriptors[${descriptorIndex}].iec_value = (void *)&(${valueTarget});`);
+            if (field.wrappedLeaf) {
+                globalInitLines.push(`    plc_variable_descriptors[${descriptorIndex}].iec_flags = (volatile uint8_t *)&((${base}).flags);`);
+            }
         } else if (field.accessKind === 'composite') {
             const base = `${field.cRoot}.${field.cVar}.value${field.cMember || ''}`;
             if (field.wrappedLeaf) {
