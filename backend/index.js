@@ -104,7 +104,7 @@ class SoftPlcEngine {
      * Каждый вызов увеличивает _buildVersion, чтобы online-change
      * мог загрузить новую .so/.dll, не конфликтуя с предыдущей.
      */
-    compileProject(projectDir) {
+    compileProject(projectDir, previousMeta = null) {
         this._buildVersion++;
         const bundlePath = path.join(this.workDir, 'bundle.st');
         const cRuntimePath = path.join(this.workDir, 'plc_runtime.c');
@@ -140,7 +140,7 @@ class SoftPlcEngine {
         }
 
         const csvPath = path.join(this.workDir, 'VARIABLES.csv');
-        const meta = parseVariablesCsv(csvPath, bundleInfo.retainVarNames, bundleInfo.variableDeclarations, bundleInfo.structuredTypes);
+        const meta = parseVariablesCsv(csvPath, bundleInfo.retainVarNames, bundleInfo.variableDeclarations, bundleInfo.structuredTypes, previousMeta);
         generateCRuntime(meta, cRuntimePath);
 
         fs.writeFileSync(
@@ -171,6 +171,8 @@ class SoftPlcEngine {
             ...(fs.existsSync(path.join(this.matiecLib, 'C')) ? [`-I${path.join(this.matiecLib, 'C')}`] : []),
             `-I${this.workDir}`,
             cRuntimePath,
+            path.join(this.workDir, 'plc_shm.c'),
+            path.join(this.workDir, 'plc_variables.c'),
             globalsCPath,
             path.join(this.workDir, 'STD_CONF.c'),
             path.join(this.workDir, 'STD_RESSOURCE.c'),
@@ -199,7 +201,9 @@ class SoftPlcEngine {
                 plc_stop: lib.func('void plc_stop()'),
                 plc_is_running: lib.func('int plc_is_running()'),
                 plc_shm_lock: lib.func('void plc_shm_lock()'),
-                plc_shm_unlock: lib.func('void plc_shm_unlock()')
+                plc_shm_unlock: lib.func('void plc_shm_unlock()'),
+                plc_shm_get_descriptor_count: lib.func('uint32_t plc_shm_get_descriptor_count()'),
+                plc_shm_get_required_size: lib.func('uint32_t plc_shm_get_required_size()')
             };
             return { lib, fns };
         } catch (err) {
@@ -287,7 +291,7 @@ class SoftPlcEngine {
         }
 
         // Подготавливаем новую библиотеку до остановки текущего PLC.
-        const { outLibPath: newLibPath, meta: newMeta } = this.compileProject(projectDir);
+        const { outLibPath: newLibPath, meta: newMeta } = this.compileProject(projectDir, this.meta);
         let newLib = null;
         let newFns = null;
         try {

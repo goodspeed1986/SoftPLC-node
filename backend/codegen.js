@@ -1,4 +1,5 @@
 const fs = require('fs');
+const path = require('path');
 
 const TYPE_MAP = {
     BOOL: { cType: 'uint8_t', size: 1, align: 1, read: 'getUint8', write: 'setUint8', isBool: true },
@@ -100,7 +101,18 @@ function coerceValue(field, rawValue) {
     return Number.isFinite(num) ? Math.trunc(num) : 0;
 }
 
-function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarations = [], structuredTypes = {}) {
+function stableDescriptorId(fullPath, iecType) {
+    // FNV-1a 64-bit over normalized IEC path + type. Stable across builds.
+    const input = `${String(fullPath || '').trim().toUpperCase()}|${String(iecType || '').trim().toUpperCase()}`;
+    let hash = 0xcbf29ce484222325n;
+    for (let i = 0; i < input.length; i++) {
+        hash ^= BigInt(input.charCodeAt(i));
+        hash = BigInt.asUintN(64, hash * 0x100000001b3n);
+    }
+    return hash.toString(16).padStart(16, '0');
+}
+
+function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarations = [], structuredTypes = {}, previousMeta = null) {
     const content = fs.readFileSync(csvPath, 'utf-8');
     const lines = content.split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith('//'));
 
@@ -318,15 +330,23 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
     //   T
     //   ARRAY[lo..hi] OF T
     //   nested STRUCT fields
-    //   arrays of scalar/STRUCT, including arrays nested in STRUCTs
-    //   multiple array dimensions (represented as chained MatIEC .table[]).
+    //   one-dimensional arrays of scalar/STRUCT, including arrays nested in STRUCTs
+    // Multidimensional and ARRAY OF ARRAY declarations fail closed in parseArrayType().
     const parseArrayType = (typeText) => {
         let rest = String(typeText || '').trim();
         const dimensions = [];
+        let arrayLayers = 0;
         while (/^ARRAY\s*\[/i.test(rest)) {
+            arrayLayers++;
+            // The current MatIEC C-layout resolver deliberately accepts one
+            // dimension per ARRAY type. A comma-dimension or ARRAY OF ARRAY
+            // needs a different `.table[i][j]` / nested-wrapper path and must
+            // fail closed rather than publish a potentially wrong pointer.
+            if (arrayLayers > 1) return null;
             const m = rest.match(/^ARRAY\s*\[\s*([^\]]+)\s*\]\s+OF\s+(.+)$/i);
             if (!m) return null;
             const bounds = m[1].split(',').map(x => x.trim());
+            if (bounds.length !== 1) return null;
             for (const bound of bounds) {
                 const range = bound.match(/^(-?\d+)\s*\.\.\s*(-?\d+)$/);
                 if (!range) return null;
@@ -373,7 +393,11 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
                     cRoot,
                     cVar,
                     cMember: memberBase || '',
-                    iecType: elementType
+                    iecType: elementType,
+                    // ARRAY OF elementary types uses __DECLARE_ARRAY_TYPE_WRAPPER:
+                    // each table element is an IEC wrapper with .value/.flags.
+                    // STRUCT members are plain IEC fields and must not be dereferenced this way.
+                    wrappedLeaf: dimensions.length > 0
                 });
                 generatedLeaves++;
                 return;
@@ -457,6 +481,7 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
                     cRoot: leaf.cRoot,
                     cVar: leaf.cVar,
                     cMember: leaf.cMember,
+                    wrappedLeaf: !!leaf.wrappedLeaf,
                     accessKind: 'composite',
                     iecType: leaf.iecType,
                     varClass,
@@ -535,6 +560,26 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         outputs.push(item);
     }
 
+    // Keep descriptor order stable across Online Change:
+    // variables that existed in the previous generation retain their table
+    // positions; genuinely new/type-changed variables are appended.
+    const previousRegistry = Array.isArray(previousMeta && previousMeta.variableRegistry)
+        ? previousMeta.variableRegistry : [];
+    const previousOrder = new Map();
+    previousRegistry.forEach((v, i) => {
+        const key = `${String(v.fullPath || '').toUpperCase()}|${String(v.iecType || '').toUpperCase()}`;
+        if (key !== '|') previousOrder.set(key, i);
+    });
+    const originalOutputOrder = new Map(outputs.map((v, i) => [v, i]));
+    const descriptorKey = (v) =>
+        `${String(v.fullPath || '').toUpperCase()}|${String(v.iecType || '').toUpperCase()}`;
+    outputs.sort((a, b) => {
+        const ai = previousOrder.has(descriptorKey(a)) ? previousOrder.get(descriptorKey(a)) : Number.MAX_SAFE_INTEGER;
+        const bi = previousOrder.has(descriptorKey(b)) ? previousOrder.get(descriptorKey(b)) : Number.MAX_SAFE_INTEGER;
+        if (ai !== bi) return ai - bi;
+        return (originalOutputOrder.get(a) || 0) - (originalOutputOrder.get(b) || 0);
+    });
+
     // Первые 32 байта — системный заголовок + диагностика
     let offset = 32;
     const structFields = [];
@@ -606,10 +651,12 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
         globalVariables,
         variableRegistry: outputs.map(({ name, rawName, fullPath, iecType, varClass, direction,
             declarationKind, scopeKind, ownerType, isPhysicalIoCandidate, isRetain, location,
-            accessKind, globalName, isTime }) => ({
+            accessKind, globalName, isTime }, descriptorIndex) => ({
             name, rawName, fullPath, iecType, varClass, direction, declarationKind,
             scopeKind, ownerType, isPhysicalIoCandidate, isRetain, location,
             accessKind: accessKind || 'pou', globalName: globalName || null,
+            descriptorIndex,
+            descriptorId: stableDescriptorId(fullPath, iecType),
             isTime: !!isTime, displayUnit: isTime ? 'ms' : null, readOnly: !!isTime
         })),
         structFields,
@@ -619,177 +666,49 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
     };
 }
 
-function generateCRuntime(meta, outputCPath, options = {}) {
-    const configHeader = options.configHeader || 'STD_CONF.h';
 
+function generateCRuntime(meta, outputCPath, options = {}) {
+    const outDir = path.dirname(outputCPath);
+    const configHeader = options.configHeader || 'STD_CONF.h';
     const externDecls = Array.from(meta.externStructs.entries())
         .map(([instName, typeName]) => `extern ${typeName} ${instName};`)
         .join('\n');
 
-    const inputTempDecls = meta.inputs
-        .map(f => `    ${f.cType} tmp_${f.cField} = (${f.cType})0;`)
-        .join('\n');
-
-    const readInputsCode = meta.inputs
-        .map(f => `        tmp_${f.cField} = shm->${f.cField};`)
-        .join('\n');
-
-    const applyInputsCode = meta.inputs
-        .map(f => {
-            const valExpr = f.isBool ? `(tmp_${f.cField} ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))` : `tmp_${f.cField}`;
-            if (f.accessKind === 'global') {
-                return `                *(__GET_GLOBAL_${f.globalName}()) = ${valExpr};`;
-            }
-            return `                ${buildSetVarStatement(f, valExpr)}`;
-        })
-        .join('\n');
-
-    const writeOutputsCode = meta.outputs
-        .map(f => {
-            if (f.accessKind === 'global') {
-                const valueExpr = `(*__GET_GLOBAL_${f.globalName}())`;
-                if (f.isTime) {
-                    return `        shm->${f.cField}_sec = (int64_t)(${valueExpr}).tv_sec;\n        shm->${f.cField}_nsec = (int64_t)(${valueExpr}).tv_nsec;`;
-                }
-                return f.isBool
-                    ? `        shm->${f.cField} = (${valueExpr} ? 1 : 0);`
-                    : `        shm->${f.cField} = (${f.cType})${valueExpr};`;
-            }
-            const valueExpr = buildGetVarExpression(f);
-            if (f.isTime) {
-                return `        shm->${f.cField}_sec = (int64_t)(${valueExpr}).tv_sec;\n        shm->${f.cField}_nsec = (int64_t)(${valueExpr}).tv_nsec;`;
-            }
-            return f.isBool
-                ? `        shm->${f.cField} = (${valueExpr} ? 1 : 0);`
-                : `        shm->${f.cField} = (${f.cType})${valueExpr};`;
-        })
-        .join('\n');
-
-    // State restore is limited to scalar VAR entries exported by MatIEC.
-    // Hidden FB internals/timer implementation fields are not assumed present.
-    const migratableOutputs = meta.outputs.filter(f => !f.isTime);
-    const stateTempDecls = migratableOutputs
-        .map(f => `    ${f.cType} state_${f.cField} = (${f.cType})0;\n    bool restore_${f.cField} = false;`)
-        .join('\n');
-
-    const readStateCode = migratableOutputs
-        .map(f => `        restore_${f.cField} = shm->${f.restoreFlagField} != 0;\n        if (restore_${f.cField}) state_${f.cField} = shm->${f.cField};\n        shm->${f.restoreFlagField} = 0;`)
-        .join('\n');
-
-    const applyStateCode = migratableOutputs
-        .map(f => {
-            const valExpr = f.isBool
-                ? `(state_${f.cField} ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))`
-                : `state_${f.cField}`;
-            let assignment;
-            if (f.accessKind === 'global') {
-                assignment = `if (!__IS_GLOBAL_${f.globalName}_FORCED()) *(__GET_GLOBAL_${f.globalName}()) = ${valExpr};`;
-            } else {
-                assignment = buildSetVarStatement(f, valExpr);
-            }
-            return `        if (restore_${f.cField}) { ${assignment} }`;
-        })
-        .join('\n');
-
-    const commandableOutputs = migratableOutputs;
-    const forceTempDecls = commandableOutputs.map(f =>
-        `    ${f.cType} force_value_${f.cField} = (${f.cType})0;\n    bool force_active_${f.cField} = false;`
-    ).join('\n');
-    const writeTempDecls = commandableOutputs.map(f =>
-        `    ${f.cType} write_value_${f.cField} = (${f.cType})0;\n    bool write_pending_${f.cField} = false;`
-    ).join('\n');
-    const forceReadCode = commandableOutputs.map(f =>
-        `    force_active_${f.cField} = shm->${f.forceFlagField} != 0;\n    if (force_active_${f.cField}) force_value_${f.cField} = shm->${f.forceValueField};`
-    ).join('\n');
-    const writeReadCode = commandableOutputs.map(f =>
-        `    write_pending_${f.cField} = shm->${f.writeFlagField} != 0;\n    if (write_pending_${f.cField}) { write_value_${f.cField} = shm->${f.writeValueField}; shm->${f.writeFlagField} = 0; }`
-    ).join('\n');
-    const commandAssignments = (mode) => commandableOutputs.map(f => {
-        const value = mode === 'force' ? `force_value_${f.cField}` : `write_value_${f.cField}`;
-        const active = mode === 'force' ? `force_active_${f.cField}` : `write_pending_${f.cField}`;
-        const valExpr = f.isBool ? `(${value} ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE))` : value;
-        const assignment = f.accessKind === 'global'
-            ? `*(__GET_GLOBAL_${f.globalName}()) = ${valExpr};`
-            : buildSetVarStatement(f, valExpr);
-        return `    if (${active}) { ${assignment} }`;
-    }).join('\n');
-
-    const cCode = `/* Автоматически сгенерировано SoftPLC Codegen v1.4 (MatIEC __GET_VAR/__SET_VAR + RETAIN + Diagnostics) */
-    #if !defined(_WIN32) && !defined(__APPLE__)
+    // Keep the existing SharedArrayBuffer ABI: a 32-byte diagnostic header,
+    // followed by the fields/command slots described by meta offsets.
+    const runtimeCode = `/* SoftPLC runtime shell. Variable exchange lives in plc_shm.c. */
+#if !defined(_WIN32) && !defined(__APPLE__)
 #define _GNU_SOURCE
 #endif
 #include <stdint.h>
 #include <stdbool.h>
-#include <string.h>
 #include <errno.h>
 #include <limits.h>
-#include "iec_std_lib.h"
-#include "POUS.h"
-
-#if defined(__has_include)
-    #if __has_include("Config0.h")
-        #include "Config0.h"
-    #elif defined(PLC_CONFIG_HEADER)
-        #include PLC_CONFIG_HEADER
-    #else
-        #include "${configHeader}"
-    #endif
-#elif defined(PLC_CONFIG_HEADER)
-    #include PLC_CONFIG_HEADER
-#else
-    #include "${configHeader}"
-#endif
-
+#include <time.h>
 #ifdef _WIN32
-    #define WIN32_LEAN_AND_MEAN
-    #include <windows.h>
-    #define EXPORT __declspec(dllexport)
-    static SRWLOCK shm_mutex = SRWLOCK_INIT;
-    #define SHM_LOCK() AcquireSRWLockExclusive(&shm_mutex)
-    #define SHM_UNLOCK() ReleaseSRWLockExclusive(&shm_mutex)
-#elif defined(__APPLE__)
-    #include <pthread.h>
-    #include <time.h>
-    #include <unistd.h>
-    #include <mach/mach_time.h>
-    #include <sched.h>
-    #define EXPORT __attribute__((visibility("default")))
-    static pthread_mutex_t shm_mutex = PTHREAD_MUTEX_INITIALIZER;
-    #define SHM_LOCK() pthread_mutex_lock(&shm_mutex)
-    #define SHM_UNLOCK() pthread_mutex_unlock(&shm_mutex)
+  #include <windows.h>
+  #define EXPORT __declspec(dllexport)
 #else
-    #include <pthread.h>
-    #include <time.h>
-    #include <unistd.h>
-    #include <sched.h>
+  #include <unistd.h>
+  #include <sched.h>
+  #include <pthread.h>
+  #if defined(__GNUC__)
     #define EXPORT __attribute__((visibility("default")))
-    static pthread_mutex_t shm_mutex = PTHREAD_MUTEX_INITIALIZER;
-    #define SHM_LOCK() pthread_mutex_lock(&shm_mutex)
-    #define SHM_UNLOCK() pthread_mutex_unlock(&shm_mutex)
+  #else
+    #define EXPORT
+  #endif
 #endif
+#ifdef __APPLE__
+#include <mach/mach_time.h>
+#endif
+#include "plc_shm.h"
+#include "iec_std_lib.h"
 
 extern void config_init__(void);
 extern void config_run__(unsigned long tick);
 extern IEC_TIME __CURRENT_TIME;
 extern unsigned long long common_ticktime__;
 
-${externDecls}
-
-#pragma pack(push, 1)
-typedef struct {
-    volatile uint32_t out_seq;        // 0..3
-    volatile uint32_t in_seq;         // 4..7
-    volatile uint32_t last_scan_us;  // 8..11
-    volatile uint32_t max_scan_us;   // 12..15
-    volatile uint32_t overrun_count; // 16..19
-    volatile uint32_t target_cycle_us;// 20..23
-    volatile int32_t last_jitter_us; // 24..27
-    volatile uint32_t cmd_flags;     // bit 0 = reset max_scan_us; bit 1 = staged state restore
-${meta.structFields.join('\n')}
-} SharedMemoryLayout;
-#pragma pack(pop)
-
-static SharedMemoryLayout* shm = NULL;
 static volatile bool is_running = false;
 static volatile bool is_paused = false;
 static volatile bool thread_ack_paused = false;
@@ -797,36 +716,25 @@ static bool thread_started = false;
 static unsigned long current_tick = 0;
 
 #ifdef _WIN32
-    static HANDLE plc_thread = NULL;
+static HANDLE plc_thread = NULL;
 #else
-    static pthread_t plc_thread;
+static pthread_t plc_thread;
 #endif
 
-/* Единственная точка синхронизации C-потока ПЛК и Node.js.
-   Не используем volatile/asm как замену межпоточной синхронизации. */
-EXPORT void plc_shm_lock(void) { SHM_LOCK(); }
-EXPORT void plc_shm_unlock(void) { SHM_UNLOCK(); }
-
-static inline uint64_t get_monotonic_ns(void) {
+static uint64_t get_monotonic_ns(void) {
 #ifdef _WIN32
-    LARGE_INTEGER freq;
-    LARGE_INTEGER count;
+    LARGE_INTEGER freq, count;
     if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0) return 0;
     QueryPerformanceCounter(&count);
     uint64_t ticks = (uint64_t)count.QuadPart;
     uint64_t frequency = (uint64_t)freq.QuadPart;
-    uint64_t whole = ticks / frequency;
-    uint64_t remainder = ticks % frequency;
-    return whole * 1000000000ULL +
-           (remainder * 1000000000ULL) / frequency;
+    return (ticks / frequency) * 1000000000ULL +
+           ((ticks % frequency) * 1000000000ULL) / frequency;
 #elif defined(__APPLE__)
-    static mach_timebase_info_data_t timebase = {0, 0};
-    if (timebase.denom == 0) mach_timebase_info(&timebase);
+    static mach_timebase_info_data_t tb = {0, 0};
+    if (tb.denom == 0) mach_timebase_info(&tb);
     uint64_t ticks = mach_absolute_time();
-    uint64_t whole = ticks / (uint64_t)timebase.denom;
-    uint64_t remainder = ticks % (uint64_t)timebase.denom;
-    return whole * (uint64_t)timebase.numer +
-           (remainder * (uint64_t)timebase.numer) / (uint64_t)timebase.denom;
+    return (ticks / tb.denom) * tb.numer + ((ticks % tb.denom) * tb.numer) / tb.denom;
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -834,80 +742,22 @@ static inline uint64_t get_monotonic_ns(void) {
 #endif
 }
 
-static void apply_inputs_from_shm(uint32_t* last_in_seq) {
-${inputTempDecls}
-    uint32_t seq = 0;
-    bool changed = false;
-    SHM_LOCK();
-    seq = shm->in_seq;
-    if ((seq & 1) == 0 && seq != *last_in_seq) {
-${readInputsCode}
-        changed = true;
-    }
-    SHM_UNLOCK();
-
-    if (changed) {
-${applyInputsCode}
-        *last_in_seq = seq;
-    }
-}
-
-static void write_outputs_to_shm(void) {
-    SHM_LOCK();
-${writeOutputsCode}
-    SHM_UNLOCK();
-}
-
-/* Consume a staged scalar state snapshot once, after config_init__. */
-static void apply_state_from_shm(void) {
-${stateTempDecls}
-    bool restore = false;
-    SHM_LOCK();
-    restore = (shm->cmd_flags & 2U) != 0;
-    if (restore) {
-${readStateCode}
-        shm->cmd_flags &= ~2U;
-    }
-    SHM_UNLOCK();
-
-    if (restore) {
-${applyStateCode}
-    }
-}
-
-/* Force is applied by the native PLC thread, not by an asynchronous JS write. */
-static void apply_force_from_shm(void) {
-${forceTempDecls}
-    SHM_LOCK();
-${forceReadCode}
-    SHM_UNLOCK();
-${commandAssignments('force')}
-}
-
-/* Online Write is a one-shot command, consumed once before the next PLC scan. */
-static void apply_online_writes_from_shm(void) {
-${writeTempDecls}
-    SHM_LOCK();
-${writeReadCode}
-    SHM_UNLOCK();
-${commandAssignments('write')}
-}
-
 static void run_plc_cycle_loop(void) {
-    uint64_t cycle_ns = (common_ticktime__ > 0) ? common_ticktime__ : 10000000ULL;
-    SHM_LOCK();
+    const uint64_t cycle_ns = (common_ticktime__ > 0) ? common_ticktime__ : 10000000ULL;
+    PlcSharedMemory *shm = plc_shm_header();
+    if (!shm) return;
+
+    plc_shm_lock();
     shm->target_cycle_us = (uint32_t)(cycle_ns / 1000ULL);
-    SHM_UNLOCK();
+    plc_shm_unlock();
 
     uint64_t next_tick_ns = get_monotonic_ns();
-    uint32_t last_in_seq = 0;
-
     while (1) {
-        SHM_LOCK();
+        plc_shm_lock();
         bool running_now = is_running;
         bool paused_now = is_paused;
         thread_ack_paused = paused_now;
-        SHM_UNLOCK();
+        plc_shm_unlock();
         if (!running_now) break;
         if (paused_now) {
 #ifdef _WIN32
@@ -918,91 +768,62 @@ static void run_plc_cycle_loop(void) {
             next_tick_ns = get_monotonic_ns();
             continue;
         }
+
         uint64_t scan_start_ns = get_monotonic_ns();
-        SHM_LOCK();
-        int64_t jitter_ns;
-        if (scan_start_ns >= next_tick_ns) {
-            uint64_t late_ns = scan_start_ns - next_tick_ns;
-            jitter_ns = late_ns > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)late_ns;
-        } else {
-            uint64_t early_ns = next_tick_ns - scan_start_ns;
-            jitter_ns = early_ns > (uint64_t)INT64_MAX ? INT64_MIN : -(int64_t)early_ns;
-        }
+        int64_t jitter_ns = (scan_start_ns >= next_tick_ns)
+            ? (int64_t)(scan_start_ns - next_tick_ns)
+            : -(int64_t)(next_tick_ns - scan_start_ns);
         int64_t jitter_us = jitter_ns / 1000LL;
         if (jitter_us > INT32_MAX) jitter_us = INT32_MAX;
         if (jitter_us < INT32_MIN) jitter_us = INT32_MIN;
+
+        plc_shm_lock();
         shm->last_jitter_us = (int32_t)jitter_us;
         if (shm->cmd_flags & 1U) {
             shm->max_scan_us = 0;
             shm->cmd_flags &= ~1U;
         }
-        SHM_UNLOCK();
+        plc_shm_unlock();
 
-        // 1. Читаем входы и восстановленные RETAIN-значения из SharedArrayBuffer
-        apply_inputs_from_shm(&last_in_seq);
-        apply_online_writes_from_shm();
-        apply_force_from_shm();
+        // Generic descriptor-driven I/O/commands. No per-variable C statements here.
+        plc_shm_before_cycle();
 
-        // 2. Обновляем системное время МЭК
-        __CURRENT_TIME.tv_sec  = (long)(scan_start_ns / 1000000000ULL);
+        __CURRENT_TIME.tv_sec = (long)(scan_start_ns / 1000000000ULL);
         __CURRENT_TIME.tv_nsec = (long)(scan_start_ns % 1000000000ULL);
-
-        // 3. Выполняем скан ПЛК
         config_run__(current_tick++);
-        // Reassert after logic: a normal assignment cannot leave the variable
-        // changed at the end of the scan. Reads after an assignment within this
-        // same scan are not intercepted (see README semantics/limitations).
-        apply_force_from_shm();
 
-        // 4. Выгружаем выходы и актуальные значения RETAIN-переменных
-        write_outputs_to_shm();
+        plc_shm_after_cycle();
 
-        // 5. Диагностика и Watchdog
         uint64_t scan_end_ns = get_monotonic_ns();
         uint64_t elapsed_ns = scan_end_ns - scan_start_ns;
         uint32_t elapsed_us = (uint32_t)(elapsed_ns / 1000ULL);
 
-        SHM_LOCK();
+        plc_shm_lock();
         shm->last_scan_us = elapsed_us;
-        if (elapsed_us > shm->max_scan_us) {
-            shm->max_scan_us = elapsed_us;
-        }
-        if (elapsed_ns > cycle_ns) {
-            shm->overrun_count++;
-        }
+        if (elapsed_us > shm->max_scan_us) shm->max_scan_us = elapsed_us;
+        if (elapsed_ns > cycle_ns) shm->overrun_count++;
         shm->out_seq++;
-        SHM_UNLOCK();
+        plc_shm_unlock();
 
-        // 7. Планирование следующего такта
         next_tick_ns += cycle_ns;
-        if (scan_end_ns > next_tick_ns) {
-            next_tick_ns = scan_end_ns + cycle_ns;
-        }
+        if (scan_end_ns > next_tick_ns) next_tick_ns = scan_end_ns + cycle_ns;
 #ifdef _WIN32
-        uint64_t current = get_monotonic_ns();
-        if (next_tick_ns > current) {
-            DWORD sleep_ms = (DWORD)((next_tick_ns - current) / 1000000ULL);
-            if (sleep_ms > 0) Sleep(sleep_ms);
+        uint64_t now = get_monotonic_ns();
+        if (next_tick_ns > now) {
+            DWORD ms = (DWORD)((next_tick_ns - now) / 1000000ULL);
+            if (ms > 0) Sleep(ms);
             while (get_monotonic_ns() < next_tick_ns) {}
         }
 #elif defined(__APPLE__)
-        uint64_t current = get_monotonic_ns();
-        if (next_tick_ns > current) {
-            uint64_t diff_ns = next_tick_ns - current;
-            struct timespec req;
-            req.tv_sec = (time_t)(diff_ns / 1000000000ULL);
-            req.tv_nsec = (long)(diff_ns % 1000000000ULL);
-            while (nanosleep(&req, &req) != 0 && errno == EINTR) {
-                /* Continue the remaining relative sleep after a signal. */
-            }
+        uint64_t now = get_monotonic_ns();
+        if (next_tick_ns > now) {
+            uint64_t diff = next_tick_ns - now;
+            struct timespec req = {(time_t)(diff / 1000000000ULL), (long)(diff % 1000000000ULL)};
+            while (nanosleep(&req, &req) != 0 && errno == EINTR) {}
         }
 #else
-        struct timespec ts;
-        ts.tv_sec  = (time_t)(next_tick_ns / 1000000000ULL);
-        ts.tv_nsec = (long)(next_tick_ns % 1000000000ULL);
-        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {
-            /* Absolute deadline is unchanged after an interrupted wait. */
-        }
+        struct timespec ts = {(time_t)(next_tick_ns / 1000000000ULL), (long)(next_tick_ns % 1000000000ULL)};
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
 #endif
     }
 }
@@ -1010,117 +831,92 @@ static void run_plc_cycle_loop(void) {
 #ifdef _WIN32
 static DWORD WINAPI thread_entry(LPVOID arg) { (void)arg; run_plc_cycle_loop(); return 0; }
 #else
-static void* thread_entry(void* arg) { (void)arg; run_plc_cycle_loop(); return NULL; }
+static void *thread_entry(void *arg) { (void)arg; run_plc_cycle_loop(); return NULL; }
 #endif
 
-EXPORT void plc_init_only(void* shared_buffer_ptr) {
-    shm = (SharedMemoryLayout*)shared_buffer_ptr;
+EXPORT void plc_init_only(void *shared_buffer_ptr) {
+    plc_shm_attach(shared_buffer_ptr);
     config_init__();
-    uint32_t dummy_seq = 0;
-    apply_inputs_from_shm(&dummy_seq);
-    apply_state_from_shm();
-    apply_online_writes_from_shm();
-    apply_force_from_shm();
-    write_outputs_to_shm();
+    plc_shm_apply_inputs();
+    plc_shm_apply_initial_state();
+    plc_shm_apply_online_writes();
+    plc_shm_apply_force();
+    plc_shm_publish_outputs();
 }
 
-EXPORT void plc_start(void* shared_buffer_ptr, unsigned long start_tick) {
+EXPORT void plc_start(void *shared_buffer_ptr, unsigned long start_tick) {
     if (!shared_buffer_ptr) return;
-    /* Initialize platform clock conversion before the PLC thread starts. */
     (void)get_monotonic_ns();
-    SHM_LOCK();
-    if (is_running || thread_started) { SHM_UNLOCK(); return; }
+    plc_shm_attach(shared_buffer_ptr);
+    plc_shm_lock();
+    if (is_running || thread_started) { plc_shm_unlock(); return; }
     is_running = true;
     is_paused = false;
     thread_ack_paused = false;
-    SHM_UNLOCK();
+    plc_shm_unlock();
+
     current_tick = start_tick;
     plc_init_only(shared_buffer_ptr);
 #ifdef _WIN32
     plc_thread = CreateThread(NULL, 0, thread_entry, NULL, 0, NULL);
     if (plc_thread) {
-        SHM_LOCK();
-        thread_started = true;
-        SHM_UNLOCK();
+        plc_shm_lock(); thread_started = true; plc_shm_unlock();
         SetThreadPriority(plc_thread, THREAD_PRIORITY_HIGHEST);
     } else {
-        SHM_LOCK();
-        is_running = false;
-        SHM_UNLOCK();
+        plc_shm_lock(); is_running = false; plc_shm_unlock();
     }
 #else
     if (pthread_create(&plc_thread, NULL, thread_entry, NULL) == 0) {
-        SHM_LOCK();
-        thread_started = true;
-        SHM_UNLOCK();
+        plc_shm_lock(); thread_started = true; plc_shm_unlock();
     } else {
-        SHM_LOCK();
-        is_running = false;
-        SHM_UNLOCK();
+        plc_shm_lock(); is_running = false; plc_shm_unlock();
     }
 #endif
 }
 
 EXPORT int plc_pause(void) {
-    SHM_LOCK();
-    if (!is_running || !thread_started) { SHM_UNLOCK(); return 0; }
-    if (is_paused && thread_ack_paused) { SHM_UNLOCK(); return 1; }
+    plc_shm_lock();
+    if (!is_running || !thread_started) { plc_shm_unlock(); return 0; }
+    if (is_paused && thread_ack_paused) { plc_shm_unlock(); return 1; }
     is_paused = true;
-    /* A previous pause acknowledgement must never satisfy a new request. */
     thread_ack_paused = false;
-    SHM_UNLOCK();
+    plc_shm_unlock();
 
-    const uint64_t timeout_ns = 5000000000ULL;
-    const uint64_t started_ns = get_monotonic_ns();
-    for (;;) {
-        SHM_LOCK();
+    uint64_t started = get_monotonic_ns();
+    while (get_monotonic_ns() - started < 5000000000ULL) {
+        plc_shm_lock();
         bool running_now = is_running;
-        bool acknowledged = thread_ack_paused;
-        SHM_UNLOCK();
+        bool ack = thread_ack_paused;
+        plc_shm_unlock();
         if (!running_now) return 0;
-        if (acknowledged) return 1;
-        if (get_monotonic_ns() - started_ns >= timeout_ns) {
-            SHM_LOCK();
-            if (is_running) {
-                is_paused = false;
-                thread_ack_paused = false;
-            }
-            SHM_UNLOCK();
-            return 0;
-        }
+        if (ack) return 1;
 #ifdef _WIN32
         Sleep(0);
 #else
         sched_yield();
 #endif
     }
+    plc_shm_lock();
+    if (is_running) { is_paused = false; thread_ack_paused = false; }
+    plc_shm_unlock();
+    return 0;
 }
 
 EXPORT void plc_resume(void) {
-    SHM_LOCK();
-    is_paused = false;
-    thread_ack_paused = false;
-    SHM_UNLOCK();
+    plc_shm_lock(); is_paused = false; thread_ack_paused = false; plc_shm_unlock();
 }
-
 EXPORT int plc_is_running(void) {
-    SHM_LOCK();
-    int result = (is_running && thread_started) ? 1 : 0;
-    SHM_UNLOCK();
-    return result;
+    plc_shm_lock(); int r = (is_running && thread_started) ? 1 : 0; plc_shm_unlock(); return r;
 }
-
-EXPORT unsigned long plc_get_tick(void) {
-    return current_tick;
-}
+EXPORT unsigned long plc_get_tick(void) { return current_tick; }
 
 EXPORT void plc_stop(void) {
-    SHM_LOCK();
-    if (!is_running) { SHM_UNLOCK(); return; }
+    plc_shm_lock();
+    if (!is_running) { plc_shm_unlock(); return; }
     is_running = false;
     is_paused = false;
     bool join_thread = thread_started;
-    SHM_UNLOCK();
+    plc_shm_unlock();
 #ifdef _WIN32
     if (join_thread && plc_thread) {
         WaitForSingleObject(plc_thread, INFINITE);
@@ -1130,21 +926,327 @@ EXPORT void plc_stop(void) {
 #else
     if (join_thread) pthread_join(plc_thread, NULL);
 #endif
-    SHM_LOCK();
-    thread_started = false;
-    shm = NULL;
-    SHM_UNLOCK();
+    plc_shm_lock(); thread_started = false; plc_shm_detach(); plc_shm_unlock();
 }
 `;
-    fs.writeFileSync(outputCPath, cCode, 'utf-8');
+
+    const shmHeader = `#ifndef SOFTPLC_SHM_H
+#define SOFTPLC_SHM_H
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef _WIN32
+  #define PLC_EXPORT __declspec(dllexport)
+#else
+  #if defined(__GNUC__)
+    #define PLC_EXPORT __attribute__((visibility("default")))
+  #else
+    #define PLC_EXPORT
+  #endif
+#endif
+
+#define PLC_NO_OFFSET UINT32_MAX
+#define PLC_TYPE_RAW 0U
+#define PLC_TYPE_BOOL 1U
+#define PLC_TYPE_TIME 2U
+
+typedef struct {
+    volatile uint32_t out_seq;
+    volatile uint32_t in_seq;
+    volatile uint32_t last_scan_us;
+    volatile uint32_t max_scan_us;
+    volatile uint32_t overrun_count;
+    volatile uint32_t target_cycle_us;
+    volatile int32_t last_jitter_us;
+    volatile uint32_t cmd_flags;
+} PlcSharedMemory;
+
+typedef struct {
+    const char *path;
+    uint64_t stable_id;
+    void *iec_value;
+    volatile uint8_t *iec_flags;
+    uint32_t type;
+    uint32_t value_size;
+    uint32_t input_offset;
+    uint32_t output_offset;
+    uint32_t output_sec_offset;
+    uint32_t output_nsec_offset;
+    uint32_t restore_offset;
+    uint32_t force_offset;
+    uint32_t force_value_offset;
+    uint32_t write_offset;
+    uint32_t write_value_offset;
+} PlcVariableDescriptor;
+
+extern PlcVariableDescriptor plc_variable_descriptors[];
+extern const uint32_t plc_variable_descriptor_count;
+extern const uint32_t plc_shm_required_size;
+
+PLC_EXPORT uint32_t plc_shm_get_descriptor_count(void);
+PLC_EXPORT uint32_t plc_shm_get_required_size(void);
+PLC_EXPORT void plc_shm_lock(void);
+PLC_EXPORT void plc_shm_unlock(void);
+PLC_EXPORT void plc_shm_attach(void *shared_buffer_ptr);
+PLC_EXPORT void plc_shm_detach(void);
+PLC_EXPORT PlcSharedMemory *plc_shm_header(void);
+PLC_EXPORT void plc_shm_apply_inputs(void);
+PLC_EXPORT void plc_shm_apply_initial_state(void);
+PLC_EXPORT void plc_shm_apply_online_writes(void);
+PLC_EXPORT void plc_shm_apply_force(void);
+PLC_EXPORT void plc_shm_publish_outputs(void);
+PLC_EXPORT void plc_shm_before_cycle(void);
+PLC_EXPORT void plc_shm_after_cycle(void);
+
+#endif
+`;
+
+    const shmSource = `/* Generic descriptor-driven SharedArrayBuffer exchange. */
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include "iec_std_lib.h"
+#include "plc_shm.h"
+
+#ifdef _WIN32
+  #define WIN32_LEAN_AND_MEAN
+  #include <windows.h>
+  static SRWLOCK shm_mutex = SRWLOCK_INIT;
+  #define SHM_LOCK() AcquireSRWLockExclusive(&shm_mutex)
+  #define SHM_UNLOCK() ReleaseSRWLockExclusive(&shm_mutex)
+#else
+  #include <pthread.h>
+  static pthread_mutex_t shm_mutex = PTHREAD_MUTEX_INITIALIZER;
+  #define SHM_LOCK() pthread_mutex_lock(&shm_mutex)
+  #define SHM_UNLOCK() pthread_mutex_unlock(&shm_mutex)
+#endif
+
+static PlcSharedMemory *g_shm = NULL;
+static uint32_t g_last_in_seq = 0;
+extern void plc_variables_init(void);
+
+PLC_EXPORT void plc_shm_lock(void) { SHM_LOCK(); }
+PLC_EXPORT void plc_shm_unlock(void) { SHM_UNLOCK(); }
+PLC_EXPORT void plc_shm_attach(void *ptr) {
+    plc_variables_init();
+    g_shm = (PlcSharedMemory *)ptr;
+    g_last_in_seq = 0;
 }
+PLC_EXPORT void plc_shm_detach(void) { g_shm = NULL; g_last_in_seq = 0; }
+PLC_EXPORT PlcSharedMemory *plc_shm_header(void) { return g_shm; }
+PLC_EXPORT uint32_t plc_shm_get_descriptor_count(void) { return plc_variable_descriptor_count; }
+PLC_EXPORT uint32_t plc_shm_get_required_size(void) { return plc_shm_required_size; }
+
+static uint8_t *shm_bytes(void) { return (uint8_t *)g_shm; }
+static uint8_t *at_offset(uint32_t offset) {
+    return (offset == PLC_NO_OFFSET || !g_shm) ? NULL : shm_bytes() + offset;
+}
+static bool is_forced(const PlcVariableDescriptor *d) {
+    uint8_t *p = at_offset(d->force_offset);
+    return p && *p != 0;
+}
+static void copy_shm_to_iec(const PlcVariableDescriptor *d, uint32_t offset) {
+    uint8_t *src = at_offset(offset);
+    if (!src || !d->iec_value) return;
+    if (d->type == PLC_TYPE_TIME) {
+        IEC_TIME *dst = (IEC_TIME *)d->iec_value;
+        int64_t sec = 0, nsec = 0;
+        memcpy(&sec, at_offset(d->output_sec_offset), sizeof(sec));
+        memcpy(&nsec, at_offset(d->output_nsec_offset), sizeof(nsec));
+        dst->tv_sec = (long)sec;
+        dst->tv_nsec = (long)nsec;
+    } else if (d->type == PLC_TYPE_BOOL) {
+        *(BOOL *)d->iec_value = (*src != 0) ? __BOOL_LITERAL(TRUE) : __BOOL_LITERAL(FALSE);
+    } else {
+        memcpy(d->iec_value, src, d->value_size);
+    }
+}
+static void copy_iec_to_shm(const PlcVariableDescriptor *d) {
+    if (!d->iec_value) return;
+    if (d->type == PLC_TYPE_TIME) {
+        const IEC_TIME *src = (const IEC_TIME *)d->iec_value;
+        int64_t sec = (int64_t)src->tv_sec;
+        int64_t nsec = (int64_t)src->tv_nsec;
+        memcpy(at_offset(d->output_sec_offset), &sec, sizeof(sec));
+        memcpy(at_offset(d->output_nsec_offset), &nsec, sizeof(nsec));
+    } else if (d->type == PLC_TYPE_BOOL) {
+        *at_offset(d->output_offset) = (*(const BOOL *)d->iec_value) ? 1U : 0U;
+    } else {
+        memcpy(at_offset(d->output_offset), d->iec_value, d->value_size);
+    }
+}
+static void set_iec_force_flag(const PlcVariableDescriptor *d, bool active) {
+    if (!d->iec_flags) return;
+    if (active) *d->iec_flags |= __IEC_FORCE_FLAG;
+    else *d->iec_flags &= (uint8_t)~__IEC_FORCE_FLAG;
+}
+
+PLC_EXPORT void plc_shm_apply_inputs(void) {
+    if (!g_shm) return;
+    SHM_LOCK();
+    uint32_t seq = g_shm->in_seq;
+    if ((seq & 1U) == 0 && seq != g_last_in_seq) {
+        for (uint32_t i = 0; i < plc_variable_descriptor_count; i++) {
+            const PlcVariableDescriptor *d = &plc_variable_descriptors[i];
+            if (d->input_offset == PLC_NO_OFFSET || is_forced(d)) continue;
+            if (d->iec_flags && (*d->iec_flags & __IEC_FORCE_FLAG)) continue;
+            copy_shm_to_iec(d, d->input_offset);
+        }
+        g_last_in_seq = seq;
+    }
+    SHM_UNLOCK();
+}
+
+PLC_EXPORT void plc_shm_apply_initial_state(void) {
+    if (!g_shm) return;
+    SHM_LOCK();
+    if (g_shm->cmd_flags & 2U) {
+        for (uint32_t i = 0; i < plc_variable_descriptor_count; i++) {
+            const PlcVariableDescriptor *d = &plc_variable_descriptors[i];
+            uint8_t *restore = at_offset(d->restore_offset);
+            if (!restore || !*restore || d->type == PLC_TYPE_TIME) continue;
+            copy_shm_to_iec(d, d->output_offset);
+            *restore = 0;
+        }
+        g_shm->cmd_flags &= ~2U;
+    }
+    SHM_UNLOCK();
+}
+
+PLC_EXPORT void plc_shm_apply_online_writes(void) {
+    if (!g_shm) return;
+    SHM_LOCK();
+    for (uint32_t i = 0; i < plc_variable_descriptor_count; i++) {
+        const PlcVariableDescriptor *d = &plc_variable_descriptors[i];
+        uint8_t *pending = at_offset(d->write_offset);
+        if (!pending || !*pending) continue;
+        if (!is_forced(d) && !(d->iec_flags && (*d->iec_flags & __IEC_FORCE_FLAG))) {
+            copy_shm_to_iec(d, d->write_value_offset);
+        }
+        *pending = 0;
+    }
+    SHM_UNLOCK();
+}
+
+PLC_EXPORT void plc_shm_apply_force(void) {
+    if (!g_shm) return;
+    SHM_LOCK();
+    for (uint32_t i = 0; i < plc_variable_descriptor_count; i++) {
+        const PlcVariableDescriptor *d = &plc_variable_descriptors[i];
+        bool active = is_forced(d);
+        set_iec_force_flag(d, active);
+        if (active) copy_shm_to_iec(d, d->force_value_offset);
+    }
+    SHM_UNLOCK();
+}
+
+PLC_EXPORT void plc_shm_publish_outputs(void) {
+    if (!g_shm) return;
+    SHM_LOCK();
+    for (uint32_t i = 0; i < plc_variable_descriptor_count; i++) {
+        const PlcVariableDescriptor *d = &plc_variable_descriptors[i];
+        copy_iec_to_shm(d);
+    }
+    SHM_UNLOCK();
+}
+
+PLC_EXPORT void plc_shm_before_cycle(void) {
+    plc_shm_apply_inputs();
+    plc_shm_apply_online_writes();
+    plc_shm_apply_force();
+}
+PLC_EXPORT void plc_shm_after_cycle(void) {
+    plc_shm_apply_force();
+    plc_shm_publish_outputs();
+}
+`;
+
+    const inputByPath = new Map((meta.inputs || []).map(f => [String(f.fullPath || '').toUpperCase(), f]));
+    const globalInitLines = [];
+    const descriptorRows = (meta.outputs || []).map((field, descriptorIndex) => {
+        const input = inputByPath.get(String(field.fullPath || '').toUpperCase());
+        const no = 'PLC_NO_OFFSET';
+        let valueExpr = 'NULL';
+        let flagsExpr = 'NULL';
+        if (field.accessKind === 'global') {
+            valueExpr = 'NULL';
+            globalInitLines.push(`    plc_variable_descriptors[${descriptorIndex}].iec_value = (void *)${field.cExpr};`);
+        } else if (field.accessKind === 'composite') {
+            const base = `${field.cRoot}.${field.cVar}.value${field.cMember || ''}`;
+            if (field.wrappedLeaf) {
+                valueExpr = `(void *)&(${base}.value)`;
+                flagsExpr = `(volatile uint8_t *)&(${base}.flags)`;
+            } else {
+                valueExpr = `(void *)&(${base})`;
+            }
+        } else {
+            valueExpr = `(void *)&(${field.cExpr}.value)`;
+            flagsExpr = `(volatile uint8_t *)&(${field.cExpr}.flags)`;
+        }
+        const stableId = stableDescriptorId(field.fullPath, field.iecType);
+        const type = field.isTime ? 'PLC_TYPE_TIME' : (field.isBool ? 'PLC_TYPE_BOOL' : 'PLC_TYPE_RAW');
+        const inputOffset = input ? input.offset : null;
+        const outSec = field.isTime ? field.offsetSec : null;
+        const outNsec = field.isTime ? field.offsetNsec : null;
+        const restoreOffset = field.restoreFlagOffset == null ? null : field.restoreFlagOffset;
+        const forceOffset = field.forceFlagOffset == null ? null : field.forceFlagOffset;
+        const forceValueOffset = field.forceValueOffset == null ? null : field.forceValueOffset;
+        const writeOffset = field.writeFlagOffset == null ? null : field.writeFlagOffset;
+        const writeValueOffset = field.writeValueOffset == null ? null : field.writeValueOffset;
+        const off = v => v == null ? no : String(v);
+        return `    { "${String(field.fullPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}", UINT64_C(0x${stableId}), ${valueExpr}, ${flagsExpr}, ${type}, ${field.size}U, ${off(inputOffset)}, ${field.offset}U, ${off(outSec)}, ${off(outNsec)}, ${off(restoreOffset)}, ${off(forceOffset)}, ${off(forceValueOffset)}, ${off(writeOffset)}, ${off(writeValueOffset)} }`;
+    }).join(',\n');
+
+    const variablesSource = `/* Generated IEC variable descriptor table. */
+#include <stdint.h>
+#include "plc_shm.h"
+#include "iec_std_lib.h"
+#include "POUS.h"
+#if defined(__has_include)
+  #if __has_include("Config0.h")
+    #include "Config0.h"
+  #else
+    #include "${configHeader}"
+  #endif
+#else
+  #include "${configHeader}"
+#endif
+${externDecls}
+
+PlcVariableDescriptor plc_variable_descriptors[] = {
+${descriptorRows}
+};
+const uint32_t plc_variable_descriptor_count = (uint32_t)(sizeof(plc_variable_descriptors) / sizeof(plc_variable_descriptors[0]));
+const uint32_t plc_shm_required_size = ${meta.totalSize}U;
+
+void plc_variables_init(void) {
+${globalInitLines.join('\n') || '    /* No global IEC variables in this project. */'}
+}
+`;
+
+    fs.writeFileSync(outputCPath, runtimeCode, 'utf8');
+    fs.writeFileSync(path.join(outDir, 'plc_shm.h'), shmHeader, 'utf8');
+    fs.writeFileSync(path.join(outDir, 'plc_shm.c'), shmSource, 'utf8');
+    fs.writeFileSync(path.join(outDir, 'plc_variables.c'), variablesSource, 'utf8');
+    return {
+        runtimePath: outputCPath,
+        shmHeaderPath: path.join(outDir, 'plc_shm.h'),
+        shmSourcePath: path.join(outDir, 'plc_shm.c'),
+        variablesSourcePath: path.join(outDir, 'plc_variables.c')
+    };
+}
+
+/**
+ * Convert MatIEC IEC_TIME seconds/nanoseconds to the millisecond string
+ * used by the online watch table and fieldbus output bridge.
+ * BigInt keeps the conversion exact for long-running timers.
+ */
 function formatIecTimeMilliseconds(seconds, nanoseconds) {
-    // Use BigInt so long/int width and large durations do not lose precision.
     const totalNs = seconds * 1000000000n + nanoseconds;
     const negative = totalNs < 0n;
     const absNs = negative ? -totalNs : totalNs;
     const wholeMs = absNs / 1000000n;
-    // Show milliseconds to microsecond precision (3 fractional digits).
+    // Keep microsecond precision, trimming insignificant trailing zeroes.
     const fractionalUs = (absNs % 1000000n) / 1000n;
     const fraction = fractionalUs.toString().padStart(3, '0').replace(/0+$/, '');
     const sign = negative ? '-' : '';
@@ -1155,6 +1257,22 @@ function createMemoryBridge(meta, fns, existingSab = null) {
     if (!fns || typeof fns.plc_shm_lock !== 'function' ||
         typeof fns.plc_shm_unlock !== 'function') {
         throw new Error('Native shared-memory lock functions are not bound');
+    }
+
+    const hasDescriptorAbi = typeof fns.plc_shm_get_descriptor_count === 'function' &&
+        typeof fns.plc_shm_get_required_size === 'function';
+    if (hasDescriptorAbi) {
+        const nativeDescriptorCount = Number(fns.plc_shm_get_descriptor_count());
+        const nativeRequiredSize = Number(fns.plc_shm_get_required_size());
+        if (nativeDescriptorCount !== (meta.outputs || []).length) {
+            throw new Error(`PLC descriptor ABI mismatch: native=${nativeDescriptorCount}, JS=${(meta.outputs || []).length}`);
+        }
+        if (nativeRequiredSize !== meta.totalSize) {
+            throw new Error(`PLC shared-memory layout mismatch: native=${nativeRequiredSize}, JS=${meta.totalSize}`);
+        }
+    } else if (typeof fns.plc_shm_get_descriptor_count === 'function' ||
+        typeof fns.plc_shm_get_required_size === 'function') {
+        throw new Error('Native PLC library exposes an incomplete descriptor-table ABI');
     }
 
     const sab = existingSab || new SharedArrayBuffer(meta.totalSize);
