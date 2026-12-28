@@ -706,11 +706,12 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
     // Each migratable output gets its own restore marker. A global restore bit
     // alone is insufficient: absent/new variables must keep config_init__ values.
     for (const field of outputs) {
-        if (field.isTime) continue;
+        // TIME (including timer internals) is restorable, but has no Force/Write slots.
         field.restoreFlagOffset = offset;
         field.restoreFlagField = `restore_${field.cField}`;
         structFields.push(`    uint8_t ${field.restoreFlagField}; // per-variable Online Change restore marker @ ${offset}`);
         offset += 1;
+        if (field.isTime) continue;
 
         field.forceFlagOffset = offset;
         field.forceFlagField = `force_${field.cField}`;
@@ -1238,20 +1239,10 @@ static void set_iec_force_flag(const PlcVariableDescriptor *d, bool active) {
     else *d->iec_flags &= (uint8_t)~__IEC_FORCE_FLAG;
 }
 
+/* Inputs arrive as one-shot commands (see plc_shm_apply_online_writes).
+ * Bulk-copying every input slot here would overwrite RETAIN variables and
+ * inputs that nobody has written. */
 PLC_EXPORT void plc_shm_apply_inputs(void) {
-    if (!g_shm) return;
-    SHM_LOCK();
-    uint32_t seq = g_shm->in_seq;
-    if ((seq & 1U) == 0 && seq != g_last_in_seq) {
-        for (uint32_t i = 0; i < plc_variable_descriptor_count; i++) {
-            const PlcVariableDescriptor *d = &plc_variable_descriptors[i];
-            if (d->input_offset == PLC_NO_OFFSET || is_forced(d)) continue;
-            if (d->iec_flags && (*d->iec_flags & __IEC_FORCE_FLAG)) continue;
-            copy_shm_to_iec(d, d->input_offset);
-        }
-        g_last_in_seq = seq;
-    }
-    SHM_UNLOCK();
 }
 
 PLC_EXPORT void plc_shm_apply_initial_state(void) {
@@ -1261,7 +1252,7 @@ PLC_EXPORT void plc_shm_apply_initial_state(void) {
         for (uint32_t i = 0; i < plc_variable_descriptor_count; i++) {
             const PlcVariableDescriptor *d = &plc_variable_descriptors[i];
             uint8_t *restore = at_offset(d->restore_offset);
-            if (!restore || !*restore || d->type == PLC_TYPE_TIME) continue;
+            if (!restore || !*restore) continue;
             copy_shm_to_iec(d, d->output_offset);
             *restore = 0;
         }
@@ -1527,6 +1518,56 @@ function createMemoryBridge(meta, fns, existingSab = null) {
         }));
     }
 
+    // Lookup tables are built once per library generation.
+    const inputByName = new Map();
+    for (const field of meta.inputs || []) {
+        for (const key of [field.name, field.fullPath, field.rawName]) {
+            if (key) inputByName.set(String(key).trim().toUpperCase(), field);
+        }
+    }
+    const outputsByName = new Map(); // a short name may match several fields
+    for (const field of meta.outputs || []) {
+        const keys = new Set([field.name, field.fullPath, field.rawName].filter(Boolean).map(k => String(k).toUpperCase()));
+        for (const key of keys) {
+            if (!outputsByName.has(key)) outputsByName.set(key, []);
+            outputsByName.get(key).push(field);
+        }
+    }
+
+    // The PLC thread waits on this mutex, so hold it for a memory copy only and
+    // decode afterwards. The scratch copy is reused: callers are synchronous.
+    const scratch = Buffer.alloc(sab.byteLength);
+    const scratchView = new DataView(scratch.buffer, scratch.byteOffset, scratch.byteLength);
+    function takeSnapshot() {
+        withLock(() => sharedBuf.copy(scratch, 0, 0, meta.totalSize));
+        return scratchView;
+    }
+    // TIME travels as two decimal strings: exact and JSON-safe.
+    function decode(view, field) {
+        if (field.isTime) {
+            return {
+                sec: String(view.getBigInt64(field.offsetSec, true)),
+                nsec: String(view.getBigInt64(field.offsetNsec, true))
+            };
+        }
+        const raw = view[field.read](field.offset, true);
+        return field.isBool ? raw === 1 : raw;
+    }
+
+    // Stages one value for plc_shm_apply_initial_state(). Call under the lock.
+    function stageRestore(field, value) {
+        if (field.isTime) {
+            if (!value || value.sec === undefined || value.nsec === undefined) return false;
+            dataView.setBigInt64(field.offsetSec, BigInt(value.sec), true);
+            dataView.setBigInt64(field.offsetNsec, BigInt(value.nsec), true);
+        } else {
+            dataView[field.write](field.offset, coerceValue(field, value), true);
+        }
+        dataView.setUint8(field.restoreFlagOffset, 1);
+        dataView.setUint32(52, dataView.getUint32(52, true) | 2, true);
+        return true;
+    }
+
     return {
         sab,
         sharedBuf,
@@ -1534,19 +1575,19 @@ function createMemoryBridge(meta, fns, existingSab = null) {
         writeInputs(valuesObj) {
             if (!valuesObj || typeof valuesObj !== 'object') return;
             withLock(() => {
-                const targets = meta.inputs || [];
-                const mapByUpper = new Map();
-                for (const field of targets) {
-                    for (const key of [field.name, field.fullPath, field.rawName]) {
-                        if (key) mapByUpper.set(String(key).trim().toUpperCase(), field);
-                    }
-                }
                 let written = 0;
                 for (const [rawKey, rawVal] of Object.entries(valuesObj)) {
                     if (rawVal === undefined) continue;
-                    const field = mapByUpper.get(String(rawKey).trim().toUpperCase());
+                    const field = inputByName.get(String(rawKey).trim().toUpperCase());
                     if (!field) continue;
-                    dataView[field.write](field.offset, coerceValue(field, rawVal), true);
+                    const value = coerceValue(field, rawVal);
+                    dataView[field.write](field.offset, value, true);
+                    // Apply once, only to this variable, through its command slot.
+                    const command = byName.get(String(field.fullPath).toUpperCase());
+                    if (command && command.writeFlagOffset != null) {
+                        dataView[command.write](command.writeValueOffset, value, true);
+                        dataView.setUint8(command.writeFlagOffset, 1);
+                    }
                     written++;
                 }
                 // One sequence increment publishes one coherent input snapshot.
@@ -1580,50 +1621,62 @@ function createMemoryBridge(meta, fns, existingSab = null) {
             });
         },
 
-        readOutputs() {
-            return withLock(() => {
-                const result = {};
-                for (const field of meta.outputs || []) {
-                    if (field.isTime) {
-                        const seconds = dataView.getBigInt64(field.offsetSec, true);
-                        const nanoseconds = dataView.getBigInt64(field.offsetNsec, true);
-                        result[field.name] = formatIecTimeMilliseconds(seconds, nanoseconds);
-                        continue;
-                    }
-                    const raw = dataView[field.read](field.offset, true);
-                    result[field.name] = field.isBool ? raw === 1 : raw;
+        // Without arguments reads everything; with names only those variables.
+        readOutputs(names) {
+            let fields = meta.outputs || [];
+            if (names !== undefined) {
+                const wanted = new Set();
+                for (const name of names) {
+                    for (const field of outputsByName.get(String(name).toUpperCase()) || []) wanted.add(field);
                 }
-                return result;
-            });
+                fields = Array.from(wanted);
+            }
+            const result = {};
+            if (!fields.length) return result;
+            const view = takeSnapshot();
+            for (const field of fields) {
+                if (field.isTime) {
+                    const seconds = view.getBigInt64(field.offsetSec, true);
+                    const nanoseconds = view.getBigInt64(field.offsetNsec, true);
+                    result[field.name] = formatIecTimeMilliseconds(seconds, nanoseconds);
+                } else {
+                    result[field.name] = decode(view, field);
+                }
+            }
+            return result;
         },
 
         readRetainSnapshot() {
-            return withLock(() => {
-                const result = {};
-                for (const field of meta.outputs || []) {
-                    if (!field.isRetain || field.isTime) continue;
-                    const raw = dataView[field.read](field.offset, true);
-                    result[field.name] = field.isBool ? raw === 1 : raw;
-                }
-                return result;
-            });
+            const fields = (meta.outputs || []).filter(f => f.isRetain);
+            const result = {};
+            if (!fields.length) return result;
+            const view = takeSnapshot();
+            for (const field of fields) result[field.name] = decode(view, field);
+            return result;
         },
 
         // Snapshot all scalar VAR values represented in meta.outputs.
         // Full IEC paths and exact IEC types are migration identities.
         readStateSnapshot() {
-            return withLock(() => {
-                const state = {};
+            const view = takeSnapshot();
+            const state = {};
+            for (const field of meta.outputs || []) {
+                state[field.fullPath] = { iecType: field.iecType, value: decode(view, field) };
+            }
+            return state;
+        },
+
+        // Cold start: RETAIN TIME has no command slot, so it is restored like state.
+        restoreRetain(saved) {
+            const other = { ...saved };
+            withLock(() => {
                 for (const field of meta.outputs || []) {
-                    if (field.isTime) continue; // read-only diagnostic state, not scalar migration
-                    const raw = dataView[field.read](field.offset, true);
-                    state[field.fullPath] = {
-                        iecType: field.iecType,
-                        value: field.isBool ? raw === 1 : raw
-                    };
+                    if (!field.isTime || !field.isRetain || !(field.name in other)) continue;
+                    stageRestore(field, other[field.name]);
+                    delete other[field.name];
                 }
-                return state;
             });
+            this.writeInputs(other);
         },
 
         // Stage a previous snapshot for consumption after config_init__().
@@ -1639,25 +1692,14 @@ function createMemoryBridge(meta, fns, existingSab = null) {
                 // Bit 0 (diagnostic reset) is owned by a different command path.
                 dataView.setUint32(52, dataView.getUint32(52, true) & ~2, true);
                 for (const field of meta.outputs || []) {
-                    if (field.isTime) continue;
                     dataView.setUint8(field.restoreFlagOffset, 0);
                     const entry = snapshot[field.fullPath];
-                    if (!entry || entry.iecType !== field.iecType ||
-                        entry.value === undefined) {
+                    if (entry && entry.iecType === field.iecType &&
+                        entry.value !== undefined && stageRestore(field, entry.value)) {
+                        restored++;
+                    } else {
                         skipped++;
-                        continue;
                     }
-                    dataView[field.write](
-                        field.offset,
-                        coerceValue(field, entry.value),
-                        true
-                    );
-                    dataView.setUint8(field.restoreFlagOffset, 1);
-                    restored++;
-                }
-                if (restored > 0) {
-                    const flags = dataView.getUint32(52, true);
-                    dataView.setUint32(52, flags | 2, true);
                 }
                 return { restored, skipped };
             });

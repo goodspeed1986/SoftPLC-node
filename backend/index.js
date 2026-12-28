@@ -297,7 +297,7 @@ class SoftPlcEngine {
 
             const savedRetain = this.retainManager.load();
             if (Object.keys(savedRetain).length > 0) {
-                bridge.writeInputs(savedRetain);
+                bridge.restoreRetain(savedRetain);
                 console.log('[Retain] Восстановлены энергонезависимые переменные:', savedRetain);
             }
 
@@ -338,7 +338,7 @@ class SoftPlcEngine {
     /**
      * Online Change с остановкой native scan-потока.
      * Переносит скалярные IEC VAR из VARIABLES.csv по полному IEC-пути и типу.
-     * Скрытое состояние FB/таймеров этим механизмом не переносится.
+     * TIME переносится тоже; состояние, не экспортированное в дескрипторы, теряется.
      */
     onlineUpdate(projectDir) {
         if (!this.isRunning) {
@@ -500,8 +500,8 @@ class SoftPlcEngine {
         return this.bridge.writeVariable(name, value);
     }
 
-    readOutputs() {
-        return this.bridge ? this.bridge.readOutputs() : {};
+    readOutputs(names) {
+        return this.bridge ? this.bridge.readOutputs(names) : {};
     }
 
     getDiagnostics() {

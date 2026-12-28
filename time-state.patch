@@ -1,0 +1,255 @@
+diff -urN a/backend/codegen.js b/backend/codegen.js
+--- a/backend/codegen.js	2026-12-28 12:34:59.485419404 +0000
++++ b/backend/codegen.js	2026-12-28 12:34:59.495043883 +0000
+@@ -706,11 +706,12 @@
+     // Each migratable output gets its own restore marker. A global restore bit
+     // alone is insufficient: absent/new variables must keep config_init__ values.
+     for (const field of outputs) {
+-        if (field.isTime) continue;
++        // TIME (including timer internals) is restorable, but has no Force/Write slots.
+         field.restoreFlagOffset = offset;
+         field.restoreFlagField = `restore_${field.cField}`;
+         structFields.push(`    uint8_t ${field.restoreFlagField}; // per-variable Online Change restore marker @ ${offset}`);
+         offset += 1;
++        if (field.isTime) continue;
+ 
+         field.forceFlagOffset = offset;
+         field.forceFlagField = `force_${field.cField}`;
+@@ -1251,7 +1252,7 @@
+         for (uint32_t i = 0; i < plc_variable_descriptor_count; i++) {
+             const PlcVariableDescriptor *d = &plc_variable_descriptors[i];
+             uint8_t *restore = at_offset(d->restore_offset);
+-            if (!restore || !*restore || d->type == PLC_TYPE_TIME) continue;
++            if (!restore || !*restore) continue;
+             copy_shm_to_iec(d, d->output_offset);
+             *restore = 0;
+         }
+@@ -1541,11 +1542,32 @@
+         withLock(() => sharedBuf.copy(scratch, 0, 0, meta.totalSize));
+         return scratchView;
+     }
++    // TIME travels as two decimal strings: exact and JSON-safe.
+     function decode(view, field) {
++        if (field.isTime) {
++            return {
++                sec: String(view.getBigInt64(field.offsetSec, true)),
++                nsec: String(view.getBigInt64(field.offsetNsec, true))
++            };
++        }
+         const raw = view[field.read](field.offset, true);
+         return field.isBool ? raw === 1 : raw;
+     }
+ 
++    // Stages one value for plc_shm_apply_initial_state(). Call under the lock.
++    function stageRestore(field, value) {
++        if (field.isTime) {
++            if (!value || value.sec === undefined || value.nsec === undefined) return false;
++            dataView.setBigInt64(field.offsetSec, BigInt(value.sec), true);
++            dataView.setBigInt64(field.offsetNsec, BigInt(value.nsec), true);
++        } else {
++            dataView[field.write](field.offset, coerceValue(field, value), true);
++        }
++        dataView.setUint8(field.restoreFlagOffset, 1);
++        dataView.setUint32(52, dataView.getUint32(52, true) | 2, true);
++        return true;
++    }
++
+     return {
+         sab,
+         sharedBuf,
+@@ -1625,7 +1647,7 @@
+         },
+ 
+         readRetainSnapshot() {
+-            const fields = (meta.outputs || []).filter(f => f.isRetain && !f.isTime);
++            const fields = (meta.outputs || []).filter(f => f.isRetain);
+             const result = {};
+             if (!fields.length) return result;
+             const view = takeSnapshot();
+@@ -1639,12 +1661,24 @@
+             const view = takeSnapshot();
+             const state = {};
+             for (const field of meta.outputs || []) {
+-                if (field.isTime) continue; // read-only diagnostic state, not scalar migration
+                 state[field.fullPath] = { iecType: field.iecType, value: decode(view, field) };
+             }
+             return state;
+         },
+ 
++        // Cold start: RETAIN TIME has no command slot, so it is restored like state.
++        restoreRetain(saved) {
++            const other = { ...saved };
++            withLock(() => {
++                for (const field of meta.outputs || []) {
++                    if (!field.isTime || !field.isRetain || !(field.name in other)) continue;
++                    stageRestore(field, other[field.name]);
++                    delete other[field.name];
++                }
++            });
++            this.writeInputs(other);
++        },
++
+         // Stage a previous snapshot for consumption after config_init__().
+         // No implicit IEC type conversions are performed.
+         writeStateSnapshot(snapshot) {
+@@ -1658,25 +1692,14 @@
+                 // Bit 0 (diagnostic reset) is owned by a different command path.
+                 dataView.setUint32(52, dataView.getUint32(52, true) & ~2, true);
+                 for (const field of meta.outputs || []) {
+-                    if (field.isTime) continue;
+                     dataView.setUint8(field.restoreFlagOffset, 0);
+                     const entry = snapshot[field.fullPath];
+-                    if (!entry || entry.iecType !== field.iecType ||
+-                        entry.value === undefined) {
++                    if (entry && entry.iecType === field.iecType &&
++                        entry.value !== undefined && stageRestore(field, entry.value)) {
++                        restored++;
++                    } else {
+                         skipped++;
+-                        continue;
+                     }
+-                    dataView[field.write](
+-                        field.offset,
+-                        coerceValue(field, entry.value),
+-                        true
+-                    );
+-                    dataView.setUint8(field.restoreFlagOffset, 1);
+-                    restored++;
+-                }
+-                if (restored > 0) {
+-                    const flags = dataView.getUint32(52, true);
+-                    dataView.setUint32(52, flags | 2, true);
+                 }
+                 return { restored, skipped };
+             });
+diff -urN a/backend/index.js b/backend/index.js
+--- a/backend/index.js	2026-12-28 12:34:59.485385039 +0000
++++ b/backend/index.js	2026-12-28 12:34:59.494972240 +0000
+@@ -297,7 +297,7 @@
+ 
+             const savedRetain = this.retainManager.load();
+             if (Object.keys(savedRetain).length > 0) {
+-                bridge.writeInputs(savedRetain);
++                bridge.restoreRetain(savedRetain);
+                 console.log('[Retain] Восстановлены энергонезависимые переменные:', savedRetain);
+             }
+ 
+@@ -338,7 +338,7 @@
+     /**
+      * Online Change с остановкой native scan-потока.
+      * Переносит скалярные IEC VAR из VARIABLES.csv по полному IEC-пути и типу.
+-     * Скрытое состояние FB/таймеров этим механизмом не переносится.
++     * TIME переносится тоже; состояние, не экспортированное в дескрипторы, теряется.
+      */
+     onlineUpdate(projectDir) {
+         if (!this.isRunning) {
+diff -urN a/test/time-migration.test.js b/test/time-migration.test.js
+--- a/test/time-migration.test.js	1970-01-01 00:00:00.000000000 +0000
++++ b/test/time-migration.test.js	2026-12-28 12:34:59.492272772 +0000
+@@ -0,0 +1,106 @@
++'use strict';
++// TIME проходит настоящий путь: старый C -> JS-мост -> новый C.
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const fs = require('node:fs');
++const os = require('node:os');
++const path = require('node:path');
++const { spawnSync } = require('node:child_process');
++const { parseVariablesCsv, generateCRuntime, createMemoryBridge } = require('../backend/codegen');
++
++const skip = spawnSync('gcc', ['--version']).status !== 0 || process.platform === 'win32';
++const ROOT = 'STD_CONF.STD_RESSOURCE.MAININST';
++
++function build(dir, generation) {
++    fs.mkdirSync(dir);
++    const file = (name, text) => fs.writeFileSync(path.join(dir, name), text);
++    const vars = [['START_TIME', 'TIME', false], ['PRESET', 'TIME', true]];
++    if (generation > 1) vars.unshift(['ADDED', 'DINT', false]); // раскладка меняется
++    file('VARIABLES.csv', `0;${ROOT};MAIN;\n0;FB;${ROOT};${ROOT};MAIN;;0;\n` +
++        vars.map(([n, t], i) => `${i + 1};VAR;${ROOT}.${n};${ROOT}.${n};${t};${t};0;\n`).join(''));
++    const meta = parseVariablesCsv(path.join(dir, 'VARIABLES.csv'), new Set(['PRESET']), vars.map(([name, iecType, isRetain]) =>
++        ({ name, iecType, isRetain, declarationKind: 'VAR', pouName: 'MAIN', pouKind: 'PROGRAM', scopeKind: 'pou' })), {});
++    meta.generation = generation;
++    generateCRuntime(meta, path.join(dir, 'plc_runtime.c'), { generation });
++    const bridge = createMemoryBridge(meta, {
++        plc_shm_lock() {}, plc_shm_unlock() {},
++        plc_shm_get_abi_version: () => 2, plc_shm_get_header_size: () => 64,
++        plc_shm_get_generation: () => generation, plc_shm_get_descriptor_count: () => meta.outputs.length,
++        plc_shm_get_required_size: () => meta.totalSize, plc_shm_validate: () => 1
++    });
++    file('iec_std_lib.h', `#pragma once
++#include <stdint.h>
++typedef uint8_t BOOL; typedef struct { long tv_sec; long tv_nsec; } IEC_TIME;
++#define __BOOL_LITERAL(v) (v)
++#define TRUE 1
++#define FALSE 0
++#define __IEC_FORCE_FLAG 0x02
++`);
++    file('POUS.h', `#pragma once
++#include "iec_std_lib.h"
++typedef struct { IEC_TIME value; uint8_t flags; } T;
++typedef struct { int32_t value; uint8_t flags; } D;
++typedef struct { D ADDED; T START_TIME; T PRESET; } MAIN;
++`);
++    file('STD_CONF.h', '#include "POUS.h"\n');
++    // set: задать значения; restore: применить восстановление. Затем печать и дамп памяти.
++    file('main.c', `#include <stdio.h>
++#include <string.h>
++#include "plc_shm.h"
++#include "POUS.h"
++MAIN STD_RESSOURCE__MAININST;
++static union { uint64_t align; uint8_t bytes[${meta.totalSize}]; } m;
++int main(int argc, char **argv) {
++  FILE *f = fopen("in", "rb");
++  if (!f || fread(m.bytes, 1, sizeof m.bytes, f) != sizeof m.bytes) return 2;
++  fclose(f);
++  plc_shm_attach(m.bytes);
++  if (!plc_shm_header()) return 1;
++  if (argc > 1) {
++    STD_RESSOURCE__MAININST.START_TIME.value = (IEC_TIME){1000, 250000000};
++    STD_RESSOURCE__MAININST.PRESET.value = (IEC_TIME){90, 0};
++  }
++  plc_shm_apply_initial_state();
++  plc_shm_publish_outputs();
++  f = fopen("out", "wb"); fwrite(m.bytes, 1, sizeof m.bytes, f); fclose(f);
++  printf("%ld.%09ld %ld", STD_RESSOURCE__MAININST.START_TIME.value.tv_sec,
++    STD_RESSOURCE__MAININST.START_TIME.value.tv_nsec, STD_RESSOURCE__MAININST.PRESET.value.tv_sec);
++  return 0;
++}
++`);
++    const cc = spawnSync('gcc', ['-std=gnu11', '-I.', 'main.c', 'plc_shm.c', 'plc_variables.c', '-lpthread', '-o', 'run'], { cwd: dir, encoding: 'utf8' });
++    assert.equal(cc.status, 0, cc.stderr);
++    const run = (...args) => {
++        fs.writeFileSync(path.join(dir, 'in'), bridge.sharedBuf);
++        const r = spawnSync(path.join(dir, 'run'), args, { cwd: dir, encoding: 'utf8' });
++        assert.equal(r.status, 0, r.stderr);
++        fs.readFileSync(path.join(dir, 'out')).copy(bridge.sharedBuf);
++        return r.stdout;
++    };
++    return { bridge, run };
++}
++
++function workdir(t) {
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'softplc-time-'));
++    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
++    return dir;
++}
++
++test('TIME values survive Online Change into a new layout', { skip }, t => {
++    const dir = workdir(t);
++    const before = build(path.join(dir, 'v1'), 1);
++    before.run('set');
++    const after = build(path.join(dir, 'v2'), 2);
++    after.bridge.writeStateSnapshot(before.bridge.readStateSnapshot());
++    assert.equal(after.run(), '1000.250000000 90');
++});
++
++test('RETAIN TIME survives a JSON round trip and a cold start', { skip }, t => {
++    const dir = workdir(t);
++    const before = build(path.join(dir, 'v1'), 1);
++    before.run('set');
++    const saved = JSON.parse(JSON.stringify(before.bridge.readRetainSnapshot()));
++    const after = build(path.join(dir, 'v2'), 2);
++    after.bridge.restoreRetain(saved);
++    assert.equal(after.run(), '0.000000000 90'); // START_TIME не RETAIN
++});

@@ -998,9 +998,6 @@ wss.on('connection', socket => {
         }
     });
 });
-let cycleWatcherActive = false;
-let lastObservedOutSeq = 0;
-let lastCycleLogTime = 0;
 
 let processCpuPrevious = process.cpuUsage();
 let processCpuPreviousAt = process.hrtime.bigint();
@@ -1028,23 +1025,20 @@ function sampleProcessMetrics() {
     return processMetricsSnapshot;
 }
 
-function collectRuntimeVariables(freshOutputs) {
+function collectRuntimeVariables(subscription) {
     const variables = [];
     const pool = (engine.meta && (engine.meta.allVars || engine.meta.outputs)) || [];
     // A short IEC name is not globally unique: two POUs may both declare `State`.
     // Keep telemetry entries by compiler-provided full path, not by leaf name.
     const seen = new Set();
+    const selected = [];
     for (const field of pool) {
         const name = String(field.name || field.fullPath || '').trim();
         const fullPath = String(field.fullPath || field.path || name).trim();
         const key = fullPath.toUpperCase();
         if (!key || seen.has(key)) continue;
         seen.add(key);
-        const forcedKey = name.toUpperCase();
-        const forced = engine.forcedVars.has(forcedKey);
-        const val = forced ? engine.forcedVars.get(forcedKey)
-            : (freshOutputs[fullPath] !== undefined ? freshOutputs[fullPath] : freshOutputs[name]);
-        variables.push({
+        const entry = {
             name, fullPath,
             // codegen's variable registry exposes ownerType/scopeKind; older
             // telemetry looked for pouName/scope/program, which are not emitted.
@@ -1052,16 +1046,25 @@ function collectRuntimeVariables(freshOutputs) {
             ownerType: field.ownerType || '', scopeKind: field.scopeKind || '',
             direction: field.direction || '',
             iecType: field.iecType, varClass: field.varClass,
-            isRetain: field.isRetain, offset: field.offset, value: val, forced
-        });
+            isRetain: field.isRetain, offset: field.offset
+        };
+        if (variableMatchesSubscription(entry, subscription)) selected.push(entry);
+    }
+    // Read from shared memory only what this client is looking at.
+    const values = engine.isRunning ? engine.readOutputs(selected.map(v => v.fullPath)) : {};
+    for (const v of selected) {
+        const forcedKey = v.name.toUpperCase();
+        const forced = engine.forcedVars.has(forcedKey);
+        const val = forced ? engine.forcedVars.get(forcedKey)
+            : (values[v.fullPath] !== undefined ? values[v.fullPath] : values[v.name]);
+        variables.push({ ...v, value: val, forced });
     }
     return variables;
 }
 
-function makeClientPacket(client, diag, freshOutputs) {
+function makeClientPacket(client, diag) {
     const subscription = client.__softplcSubscription || null;
-    const allVariables = subscription ? collectRuntimeVariables(freshOutputs) : [];
-    const variables = subscription ? allVariables.filter(v => variableMatchesSubscription(v, subscription)) : [];
+    const variables = subscription ? collectRuntimeVariables(subscription) : [];
     return JSON.stringify({
         activeProject, isRunning: Boolean(engine.isRunning), isPaused: Boolean(engine.isPaused),
         telemetry: { ...diag, ...sampleProcessMetrics() }, variables, subscription: subscription ? { pouName: subscription.pouName || '' } : null,
@@ -1070,47 +1073,20 @@ function makeClientPacket(client, diag, freshOutputs) {
     });
 }
 
-function handleCycleCompleted(outputs, diag) {
-    applyForcedVarsToBridge();
-    const freshOutputs = engine.bridge && typeof engine.bridge.readOutputs === 'function' ? engine.bridge.readOutputs() : outputs;
-    if (typeof engine.onCycleCallback === 'function') engine.onCycleCallback(freshOutputs, diag);
-    ioManager.expireStaleInputs();
-    ioManager.publishOutputs(freshOutputs);
-    const now = Date.now();
-    if (now - lastCycleLogTime >= 500) lastCycleLogTime = now;
-    if (wss.clients.size === 0) return;
-    for (const client of wss.clients) {
-        if (client.readyState === 1) client.send(makeClientPacket(client, diag, freshOutputs));
-    }
-}
-
-async function watchPlcCycles() {
-    if (cycleWatcherActive) return;
-    cycleWatcherActive = true;
-    while (true) {
-        if (!engine.isRunning || !engine.bridge || !engine.bridge.ctrlView) {
-            lastObservedOutSeq = 0;
-            await new Promise(resolve => setTimeout(resolve, 50));
-            continue;
+function startIoExchange() {
+    let lastError = '';
+    setInterval(() => {
+        try { ioManager.publishCycle(); lastError = ''; }
+        catch (err) {
+            if (err.message !== lastError) console.error('[IO] Exchange failed:', err.message);
+            lastError = err.message;
         }
-        const ctrlView = engine.bridge.ctrlView;
-        const currentSeq = Atomics.load(ctrlView, 0);
-        if (currentSeq !== lastObservedOutSeq) {
-            lastObservedOutSeq = currentSeq;
-            const diag = typeof engine.getDiagnostics === 'function' ? engine.getDiagnostics() : (typeof engine.bridge.readDiagnostics === 'function' ? engine.bridge.readDiagnostics() : null);
-            const outputs = typeof engine.readOutputs === 'function' ? engine.readOutputs() : (typeof engine.bridge.readOutputs === 'function' ? engine.bridge.readOutputs() : {});
-            handleCycleCompleted(outputs, diag || { tickSeq: currentSeq, lastScanUs: 0, maxScanUs: 0, overrunCount: 0, targetCycleUs: 10000, lastJitterUs: 0, cpuLoadPct: 0 });
-            continue;
-        }
-        const waitRes = Atomics.waitAsync(ctrlView, 0, currentSeq, 25);
-        if (waitRes.async) await waitRes.value;
-    }
+    }, 20);
 }
 
 function buildWsPacket(client) {
     const diag = (typeof engine.getDiagnostics === 'function' ? engine.getDiagnostics() : null) || { tickSeq: 0, lastScanUs: 0, maxScanUs: 0, overrunCount: 0, targetCycleUs: 10000, lastJitterUs: 0, cpuLoadPct: 0 };
-    const freshOutputs = engine.isRunning && engine.bridge && typeof engine.bridge.readOutputs === 'function' ? engine.bridge.readOutputs() : {};
-    return makeClientPacket(client, diag, freshOutputs);
+    return makeClientPacket(client, diag);
 }
 
 function broadcastState() {
@@ -1177,7 +1153,7 @@ function configureFileLogging(settings = readSystemSettings()) {
     modbus.start();
     try { await pluginManager.startAll(); ioManager.setChannels(pluginManager.refreshCatalog()); pluginStatus = { state: 'managed', plugins: pluginManager.list() }; }
     catch (err) { pluginStatus = { state: 'start_error', message: err.message }; console.error('[PluginManager] Start failed:', err); }
-    watchPlcCycles();
+    startIoExchange();
     const settings = readSystemSettings(); configureFileLogging(settings); applySystemIntervals(settings);
     server.listen(Number(settings.httpPort || PORT), () => {
         const address = server.address();

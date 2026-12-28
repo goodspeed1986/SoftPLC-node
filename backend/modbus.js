@@ -94,8 +94,9 @@ class ModbusFieldBus {
         }
 
         // 3. Читаем выходы C-модуля -> обновляем Coils Modbus и физическую модель
-        const outputs = this.engine.readOutputs();
-        for (const field of this.engine.meta.outputs) {
+        const fields = this._coilFields(this.engine.meta);
+        const outputs = this.engine.readOutputs(fields.map(f => f.fullPath || f.name));
+        for (const field of fields) {
             const val = outputs[field.name];
             if (val === undefined) continue;
             const shortName = field.rawName;
@@ -113,6 +114,15 @@ class ModbusFieldBus {
                 this.coils[3] = val ? 1 : 0;
             }
         }
+    }
+
+    // Variables that drive coils; recalculated only after a new build.
+    _coilFields(meta) {
+        if (this._coilMeta !== meta) {
+            this._coilMeta = meta;
+            this._coilCache = meta.outputs.filter(f => /PUMP|MOTOR|VALVE|HEAT|ALARM/.test(f.rawName));
+        }
+        return this._coilCache;
     }
 
     _stepPhysics(dt) {

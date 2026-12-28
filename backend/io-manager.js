@@ -299,6 +299,17 @@ class IoManager {
         }
     }
 
+    // One exchange step: read only the mapped outputs and hand them to plugins.
+    publishCycle() {
+        if (!this.engine || !this.engine.isRunning || !this.engine.bridge) return;
+        this._refreshIfNeeded();
+        const names = [];
+        for (const { field, direction } of this._resolved.values()) {
+            if (direction === 'output') names.push(field.fullPath || field.name);
+        }
+        this.publishOutputs(this.engine.readOutputs(names));
+    }
+
     publishOutputs(outputs) {
         this._refreshIfNeeded();
         if (!outputs || !this.pluginHost) return;
