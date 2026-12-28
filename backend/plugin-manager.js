@@ -411,6 +411,12 @@ class PluginManager extends EventEmitter {
             runtime.child.send(message); return true;
         } catch (_) { return false; }
     }
+    // Extends the deadline of IntraSCADA-API plugin processes.
+    heartbeat(timeoutMs) {
+        for (const runtime of this.plugins.values()) {
+            if (runtime.apiType === 'intrascada' && !runtime.pkg?.spawn) this._send(runtime, { type: 'softplc:heartbeat', timeoutMs });
+        }
+    }
     sendAct(channelId, value) {
         const channel = this.channels.get(String(channelId)); if (!channel) throw new Error(`Unknown plugin channel id: ${channelId}`);
         const runtime = this.plugins.get(channel.pluginId); if (!runtime) return false;

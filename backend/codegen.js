@@ -792,6 +792,11 @@ function generateCRuntime(meta, outputCPath, options = {}) {
   #include <unistd.h>
   #include <sched.h>
   #include <pthread.h>
+  #include <string.h>
+  #ifdef __linux__
+    #include <sys/mman.h>
+    #include <sys/resource.h>
+  #endif
   #if defined(__GNUC__)
     #define EXPORT __attribute__((visibility("default")))
   #else
@@ -929,10 +934,33 @@ static void run_plc_cycle_loop(void) {
     }
 }
 
+static volatile int rt_flags = 0; /* 1: SCHED_FIFO, 2: mlockall */
+extern int plc_shm_priority_inheritance(void);
+EXPORT int plc_rt_status(void) { return rt_flags | (plc_shm_priority_inheritance() ? 4 : 0); }
+
+#ifdef __linux__
+static void plc_setup_realtime(void) {
+    struct sched_param param;
+    struct rlimit limit;
+    int flags = 0;
+    memset(&param, 0, sizeof(param));
+    param.sched_priority = 80;
+    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &param) == 0) flags |= 1;
+    /* With a finite memlock limit MCL_FUTURE would make later allocations in
+     * the whole Node.js process fail, so lock only when that cannot happen. */
+    if (geteuid() == 0 || (getrlimit(RLIMIT_MEMLOCK, &limit) == 0 && limit.rlim_cur == RLIM_INFINITY)) {
+        if (mlockall(MCL_CURRENT | MCL_FUTURE) == 0) flags |= 2;
+    }
+    rt_flags = flags;
+}
+#elif !defined(_WIN32)
+static void plc_setup_realtime(void) {}
+#endif
+
 #ifdef _WIN32
 static DWORD WINAPI thread_entry(LPVOID arg) { (void)arg; run_plc_cycle_loop(); return 0; }
 #else
-static void *thread_entry(void *arg) { (void)arg; run_plc_cycle_loop(); return NULL; }
+static void *thread_entry(void *arg) { (void)arg; plc_setup_realtime(); run_plc_cycle_loop(); return NULL; }
 #endif
 
 EXPORT void plc_init_only(void *shared_buffer_ptr) {
@@ -1144,6 +1172,9 @@ PLC_EXPORT void plc_shm_after_cycle(void);
 `;
 
     const shmSource = `/* Generic descriptor-driven SharedArrayBuffer exchange. */
+#ifndef _GNU_SOURCE
+  #define _GNU_SOURCE
+#endif
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -1158,10 +1189,32 @@ PLC_EXPORT void plc_shm_after_cycle(void);
   #define SHM_UNLOCK() ReleaseSRWLockExclusive(&shm_mutex)
 #else
   #include <pthread.h>
-  static pthread_mutex_t shm_mutex = PTHREAD_MUTEX_INITIALIZER;
-  #define SHM_LOCK() pthread_mutex_lock(&shm_mutex)
+  static pthread_mutex_t shm_mutex;
+  static pthread_once_t shm_once = PTHREAD_ONCE_INIT;
+  static int shm_pi = 0;
+  /* Priority inheritance: a preempted Node.js thread holding the lock is
+   * boosted while the real-time scan thread waits for it. */
+  static void shm_mutex_setup(void) {
+      pthread_mutexattr_t attr;
+      pthread_mutexattr_init(&attr);
+  #ifdef __linux__
+      shm_pi = pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT) == 0;
+      if (shm_pi && pthread_mutex_init(&shm_mutex, &attr) != 0) shm_pi = 0;
+  #endif
+      if (!shm_pi) pthread_mutex_init(&shm_mutex, NULL);
+      pthread_mutexattr_destroy(&attr);
+  }
+  #define SHM_LOCK() (pthread_once(&shm_once, shm_mutex_setup), pthread_mutex_lock(&shm_mutex))
   #define SHM_UNLOCK() pthread_mutex_unlock(&shm_mutex)
 #endif
+
+int plc_shm_priority_inheritance(void) {
+#ifdef _WIN32
+    return 0;
+#else
+    return shm_pi;
+#endif
+}
 
 static PlcSharedMemory *g_shm = NULL;
 static uint32_t g_last_in_seq = 0;

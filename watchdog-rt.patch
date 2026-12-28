@@ -1,0 +1,406 @@
+diff -urN a/backend/codegen.js b/backend/codegen.js
+--- a/backend/codegen.js	2026-12-28 12:44:49.946262553 +0000
++++ b/backend/codegen.js	2026-12-28 12:44:49.956109935 +0000
+@@ -792,6 +792,11 @@
+   #include <unistd.h>
+   #include <sched.h>
+   #include <pthread.h>
++  #include <string.h>
++  #ifdef __linux__
++    #include <sys/mman.h>
++    #include <sys/resource.h>
++  #endif
+   #if defined(__GNUC__)
+     #define EXPORT __attribute__((visibility("default")))
+   #else
+@@ -929,10 +934,33 @@
+     }
+ }
+ 
++static volatile int rt_flags = 0; /* 1: SCHED_FIFO, 2: mlockall */
++extern int plc_shm_priority_inheritance(void);
++EXPORT int plc_rt_status(void) { return rt_flags | (plc_shm_priority_inheritance() ? 4 : 0); }
++
++#ifdef __linux__
++static void plc_setup_realtime(void) {
++    struct sched_param param;
++    struct rlimit limit;
++    int flags = 0;
++    memset(&param, 0, sizeof(param));
++    param.sched_priority = 80;
++    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &param) == 0) flags |= 1;
++    /* With a finite memlock limit MCL_FUTURE would make later allocations in
++     * the whole Node.js process fail, so lock only when that cannot happen. */
++    if (geteuid() == 0 || (getrlimit(RLIMIT_MEMLOCK, &limit) == 0 && limit.rlim_cur == RLIM_INFINITY)) {
++        if (mlockall(MCL_CURRENT | MCL_FUTURE) == 0) flags |= 2;
++    }
++    rt_flags = flags;
++}
++#elif !defined(_WIN32)
++static void plc_setup_realtime(void) {}
++#endif
++
+ #ifdef _WIN32
+ static DWORD WINAPI thread_entry(LPVOID arg) { (void)arg; run_plc_cycle_loop(); return 0; }
+ #else
+-static void *thread_entry(void *arg) { (void)arg; run_plc_cycle_loop(); return NULL; }
++static void *thread_entry(void *arg) { (void)arg; plc_setup_realtime(); run_plc_cycle_loop(); return NULL; }
+ #endif
+ 
+ EXPORT void plc_init_only(void *shared_buffer_ptr) {
+@@ -1144,6 +1172,9 @@
+ `;
+ 
+     const shmSource = `/* Generic descriptor-driven SharedArrayBuffer exchange. */
++#ifndef _GNU_SOURCE
++  #define _GNU_SOURCE
++#endif
+ #include <stdint.h>
+ #include <stdbool.h>
+ #include <string.h>
+@@ -1158,11 +1189,33 @@
+   #define SHM_UNLOCK() ReleaseSRWLockExclusive(&shm_mutex)
+ #else
+   #include <pthread.h>
+-  static pthread_mutex_t shm_mutex = PTHREAD_MUTEX_INITIALIZER;
+-  #define SHM_LOCK() pthread_mutex_lock(&shm_mutex)
++  static pthread_mutex_t shm_mutex;
++  static pthread_once_t shm_once = PTHREAD_ONCE_INIT;
++  static int shm_pi = 0;
++  /* Priority inheritance: a preempted Node.js thread holding the lock is
++   * boosted while the real-time scan thread waits for it. */
++  static void shm_mutex_setup(void) {
++      pthread_mutexattr_t attr;
++      pthread_mutexattr_init(&attr);
++  #ifdef __linux__
++      shm_pi = pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT) == 0;
++      if (shm_pi && pthread_mutex_init(&shm_mutex, &attr) != 0) shm_pi = 0;
++  #endif
++      if (!shm_pi) pthread_mutex_init(&shm_mutex, NULL);
++      pthread_mutexattr_destroy(&attr);
++  }
++  #define SHM_LOCK() (pthread_once(&shm_once, shm_mutex_setup), pthread_mutex_lock(&shm_mutex))
+   #define SHM_UNLOCK() pthread_mutex_unlock(&shm_mutex)
+ #endif
+ 
++int plc_shm_priority_inheritance(void) {
++#ifdef _WIN32
++    return 0;
++#else
++    return shm_pi;
++#endif
++}
++
+ static PlcSharedMemory *g_shm = NULL;
+ static uint32_t g_last_in_seq = 0;
+ extern void plc_variables_init(void);
+diff -urN a/backend/index.js b/backend/index.js
+--- a/backend/index.js	2026-12-28 12:44:49.946222029 +0000
++++ b/backend/index.js	2026-12-28 12:44:49.956071982 +0000
+@@ -153,9 +153,11 @@
+             throw err;
+         }
+ 
++        if (this.onBlockingBuild) this.onBlockingBuild();
+         phaseStarted = performance.now();
+         try {
+             execFileSync(this.iec2cBin, ['-I', this.matiecLib, bundlePath], {
++                timeout: 20000,
+                 cwd: this.workDir,
+                 stdio: ['ignore', 'pipe', 'pipe']
+             });
+@@ -226,7 +228,7 @@
+ 
+         phaseStarted = performance.now();
+         try {
+-            execFileSync(this.tccBin, tccArgs, { cwd: this.workDir, stdio: ['ignore', 'pipe', 'pipe'] });
++            execFileSync(this.tccBin, tccArgs, { timeout: 20000, cwd: this.workDir, stdio: ['ignore', 'pipe', 'pipe'] });
+             phaseTimes.tinycc = performance.now() - phaseStarted;
+         } catch (err) {
+             phaseTimes.tinycc = performance.now() - phaseStarted;
+@@ -252,6 +254,7 @@
+                 plc_get_tick: lib.func('unsigned long plc_get_tick()'),
+                 plc_stop: lib.func('void plc_stop()'),
+                 plc_is_running: lib.func('int plc_is_running()'),
++                plc_rt_status: lib.func('int plc_rt_status()'),
+                 plc_shm_lock: lib.func('void plc_shm_lock()'),
+                 plc_shm_unlock: lib.func('void plc_shm_unlock()'),
+                 plc_shm_get_abi_version: lib.func('uint32_t plc_shm_get_abi_version()'),
+@@ -279,6 +282,17 @@
+         }
+     }
+ 
++    // The scan thread applies its settings itself, so ask a moment later.
++    _reportRealtime(fns) {
++        if (process.platform !== 'linux') return;
++        setTimeout(() => {
++            if (this.fns !== fns) return; // library already replaced or unloaded
++            const flags = fns.plc_rt_status();
++            const on = bit => (flags & bit ? 'да' : 'НЕТ');
++            console.log(`[RT] SCHED_FIFO: ${on(1)}, mlockall: ${on(2)}, mutex с наследованием приоритета: ${on(4)}`);
++        }, 200).unref();
++    }
++
+     /**
+      * Холодный старт ПЛК с автоматическим восстановлением RETAIN-переменных с диска
+      */
+@@ -314,6 +328,7 @@
+ 
+             this.isRunning = true;
+             this.isPaused = false;
++            this._reportRealtime(fns);
+             this.retainManager.startAutoSave(() => {
+                 if (!this.bridge) return {};
+                 return this.bridge.readRetainSnapshot();
+diff -urN a/backend/intrascada-pluginapi/index.js b/backend/intrascada-pluginapi/index.js
+--- a/backend/intrascada-pluginapi/index.js	2026-12-28 12:44:49.946312127 +0000
++++ b/backend/intrascada-pluginapi/index.js	2026-12-28 12:44:49.956162275 +0000
+@@ -81,8 +81,15 @@
+         exit: (code = 0, txt = '') => { if (txt) plugin.log(txt); process.exit(Number(code) || 0); }
+     };
+ 
++    // Dead man's switch: leaving the process is the surest way to stop polling.
++    let deadline = null;
+     process.on('message', message => {
+         if (!message || typeof message !== 'object') return;
++        if (message.type === 'softplc:heartbeat') {
++            clearTimeout(deadline);
++            deadline = setTimeout(() => process.exit(3), Number(message.timeoutMs) || 1000);
++            return;
++        }
+         if (message.type === 'get' && message.id !== undefined) {
+             const item = pending.get(message.id);
+             if (item) { clearTimeout(item.timer); pending.delete(message.id); item.resolve(message.data); }
+@@ -104,6 +111,7 @@
+     process.on('disconnect', () => {
+         for (const item of pending.values()) { clearTimeout(item.timer); item.reject(new Error('IntraSCADA host disconnected')); }
+         pending.clear();
++        process.exit(3); // no host, no PLC: do not keep modules alive
+     });
+     return plugin;
+ };
+diff -urN a/backend/io-manager.js b/backend/io-manager.js
+--- a/backend/io-manager.js	2026-12-28 12:44:49.946402976 +0000
++++ b/backend/io-manager.js	2026-12-28 12:44:49.956256933 +0000
+@@ -307,6 +307,10 @@
+         for (const { field, direction } of this._resolved.values()) {
+             if (direction === 'output') names.push(field.fullPath || field.name);
+         }
++        if (Date.now() - (this._refreshedAt || 0) >= 1000) {
++            this._refreshedAt = Date.now();
++            this.lastOutputValues.clear();
++        }
+         this.publishOutputs(this.engine.readOutputs(names));
+     }
+ 
+diff -urN a/backend/plc-supervisor.js b/backend/plc-supervisor.js
+--- a/backend/plc-supervisor.js	1970-01-01 00:00:00.000000000 +0000
++++ b/backend/plc-supervisor.js	2026-12-28 12:44:49.956291952 +0000
+@@ -0,0 +1,60 @@
++'use strict';
++
++/**
++ * Dead man's switch. Field modules fall back to their safe state when nobody
++ * polls them, so communication must run only while the PLC is really scanning.
++ */
++class PlcSupervisor {
++    constructor({ engine, pluginManager, ioManager, timeoutMs = 1000, now = Date.now, log = console }) {
++        Object.assign(this, { engine, pluginManager, ioManager, timeoutMs, now, log });
++        this.lastSeq = null;
++        this.lastScanAt = now();
++        this.tripped = false;
++        this.queue = Promise.resolve(); // plugin stop/start must not overlap
++    }
++
++    _scanSeq() {
++        const e = this.engine;
++        if (!e.isRunning || e.isPaused || !e.bridge) return null;
++        return e.bridge.readDiagnostics().outSeq;
++    }
++
++    check() {
++        const seq = this._scanSeq();
++        const now = this.now();
++        const scanned = seq !== null && seq !== this.lastSeq;
++        if (scanned) { this.lastSeq = seq; this.lastScanAt = now; }
++
++        if (!this.tripped && now - this.lastScanAt > this.timeoutMs) {
++            this.tripped = true;
++            this.log.error(`[Watchdog] PLC не выполняет сканы ${this.timeoutMs} мс: опрос модулей остановлен`);
++            this._enqueue(() => this.pluginManager.stopAll());
++        } else if (this.tripped && scanned) {
++            this.tripped = false;
++            this.log.warn('[Watchdog] PLC снова выполняет сканы: опрос модулей возобновлён');
++            this._enqueue(() => this.pluginManager.startAll());
++        } else if (this.tripped && this._hasRunningPlugin()) {
++            this._enqueue(() => this.pluginManager.stopAll()); // e.g. enabled from the Web-IDE
++        }
++        if (!this.tripped) this.pluginManager.heartbeat(this.timeoutMs);
++    }
++
++    _hasRunningPlugin() {
++        return Array.from(this.pluginManager.plugins.values()).some(p => p.child && !p.stopping);
++    }
++
++    _enqueue(action) {
++        this.queue = this.queue.then(action).catch(err => this.log.error('[Watchdog]', err.message));
++    }
++
++    start(periodMs = 100) {
++        this.lastScanAt = this.now();
++        this.timer = setInterval(() => {
++            try { this.check(); } catch (err) { this.log.error('[Watchdog]', err.message); }
++        }, periodMs);
++    }
++
++    stop() { clearInterval(this.timer); }
++}
++
++module.exports = { PlcSupervisor };
+diff -urN a/backend/plugin-manager.js b/backend/plugin-manager.js
+--- a/backend/plugin-manager.js	2026-12-28 12:44:49.946331451 +0000
++++ b/backend/plugin-manager.js	2026-12-28 12:44:49.956182123 +0000
+@@ -411,6 +411,12 @@
+             runtime.child.send(message); return true;
+         } catch (_) { return false; }
+     }
++    // Extends the deadline of IntraSCADA-API plugin processes.
++    heartbeat(timeoutMs) {
++        for (const runtime of this.plugins.values()) {
++            if (runtime.apiType === 'intrascada' && !runtime.pkg?.spawn) this._send(runtime, { type: 'softplc:heartbeat', timeoutMs });
++        }
++    }
+     sendAct(channelId, value) {
+         const channel = this.channels.get(String(channelId)); if (!channel) throw new Error(`Unknown plugin channel id: ${channelId}`);
+         const runtime = this.plugins.get(channel.pluginId); if (!runtime) return false;
+diff -urN a/server.js b/server.js
+--- a/server.js	2026-12-28 12:44:49.945635734 +0000
++++ b/server.js	2026-12-28 12:44:49.955513890 +0000
+@@ -13,6 +13,7 @@
+ const { ModbusFieldBus } = require('./backend/modbus');
+ const { PluginManager } = require('./backend/plugin-manager');
+ const { IoManager } = require('./backend/io-manager');
++const { PlcSupervisor } = require('./backend/plc-supervisor');
+ const { variableMatchesSubscription } = require('./backend/telemetry-filter');
+ const { makeTaskInstanceName, resolveTaskDefinitions, buildTaskResourceConfig } = require('./backend/task-config-utils');
+ 
+@@ -1073,6 +1074,8 @@
+     });
+ }
+ 
++const supervisor = new PlcSupervisor({ engine, pluginManager, ioManager });
++
+ function startIoExchange() {
+     let lastError = '';
+     setInterval(() => {
+@@ -1154,6 +1157,8 @@
+     try { await pluginManager.startAll(); ioManager.setChannels(pluginManager.refreshCatalog()); pluginStatus = { state: 'managed', plugins: pluginManager.list() }; }
+     catch (err) { pluginStatus = { state: 'start_error', message: err.message }; console.error('[PluginManager] Start failed:', err); }
+     startIoExchange();
++    engine.onBlockingBuild = () => pluginManager.heartbeat(45000);
++    supervisor.start();
+     const settings = readSystemSettings(); configureFileLogging(settings); applySystemIntervals(settings);
+     server.listen(Number(settings.httpPort || PORT), () => {
+         const address = server.address();
+@@ -1172,6 +1177,7 @@
+ 
+ async function shutdown(signal) {
+     console.log(`[SoftPLC] ${signal}: shutting down services...`);
++    supervisor.stop();
+     try { await pluginManager.stopAll(); } catch (err) { console.error('[PluginManager] Stop failed:', err.message); }
+     try { if (engine.isRunning) engine.stop(); } catch (err) { console.error('[SoftPLC] Stop failed:', err.message); }
+     try { modbus.stop(); } catch (_) {}
+diff -urN a/test/watchdog-realtime.test.js b/test/watchdog-realtime.test.js
+--- a/test/watchdog-realtime.test.js	1970-01-01 00:00:00.000000000 +0000
++++ b/test/watchdog-realtime.test.js	2026-12-28 12:44:49.953323899 +0000
+@@ -0,0 +1,90 @@
++'use strict';
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const fs = require('node:fs');
++const os = require('node:os');
++const path = require('node:path');
++const { spawnSync, fork } = require('node:child_process');
++const { PlcSupervisor } = require('../backend/plc-supervisor');
++const { parseVariablesCsv, generateCRuntime } = require('../backend/codegen');
++
++test('supervisor stops polling when scans stop and resumes afterwards', async () => {
++    let time = 0, seq = 0;
++    const calls = [];
++    const engine = { isRunning: true, isPaused: false, bridge: { readDiagnostics: () => ({ outSeq: seq }) } };
++    const pluginManager = { plugins: new Map(), heartbeat: () => calls.push('beat'),
++        stopAll: async () => calls.push('stop'), startAll: async () => calls.push('start') };
++    const s = new PlcSupervisor({ engine, pluginManager, timeoutMs: 1000, now: () => time, log: { error() {}, warn() {} } });
++    const step = async advance => { time += 500; if (advance) seq++; calls.length = 0; s.check(); await s.queue; return calls.join(); };
++    assert.equal(await step(true), 'beat');
++    assert.equal(await step(false), 'beat');   // 500 мс без скана: ещё в пределах
++    assert.equal(await step(false), 'beat');
++    assert.equal(await step(false), 'stop');   // зависание
++    assert.equal(await step(false), '');       // heartbeat не отправляется
++    assert.equal(await step(true), 'beat,start'); // возобновление
++});
++
++test('plugin process exits by itself when heartbeats stop', { timeout: 10000 }, async t => {
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'softplc-beat-'));
++    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
++    const api = JSON.stringify(path.join(__dirname, '../backend/intrascada-pluginapi'));
++    fs.writeFileSync(path.join(dir, 'child.js'), `require(${api})(); setInterval(() => {}, 20); process.send('ready');`);
++    const child = fork(path.join(dir, 'child.js'), [], { stdio: 'ignore' });
++    t.after(() => child.kill());
++    await new Promise(resolve => child.once('message', resolve));
++    const exited = new Promise(resolve => child.once('exit', resolve));
++    child.send({ type: 'softplc:heartbeat', timeoutMs: 200 });
++    assert.equal(await exited, 3);
++});
++
++const canBuild = process.platform === 'linux' && spawnSync('gcc', ['--version']).status === 0;
++test('generated scan thread runs and reports real-time settings', { skip: !canBuild }, t => {
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'softplc-rt-'));
++    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
++    const file = (name, text) => fs.writeFileSync(path.join(dir, name), text);
++    const root = 'STD_CONF.STD_RESSOURCE.MAININST';
++    file('VARIABLES.csv', `0;${root};MAIN;\n0;FB;${root};${root};MAIN;;0;\n1;VAR;${root}.N;${root}.N;DINT;DINT;0;\n`);
++    const meta = parseVariablesCsv(path.join(dir, 'VARIABLES.csv'), new Set(), [], {});
++    meta.generation = 1;
++    generateCRuntime(meta, path.join(dir, 'plc_runtime.c'), { generation: 1 });
++    file('iec_std_lib.h', `#pragma once
++#include <stdint.h>
++#include <time.h>
++typedef uint8_t BOOL; typedef struct timespec IEC_TIME;
++#define __BOOL_LITERAL(v) (v)
++#define TRUE 1
++#define FALSE 0
++#define __IEC_FORCE_FLAG 0x02
++`);
++    file('POUS.h', '#pragma once\n#include "iec_std_lib.h"\ntypedef struct { int32_t value; uint8_t flags; } D;\ntypedef struct { D N; } MAIN;\n');
++    file('STD_CONF.h', '#include "POUS.h"\n');
++    file('main.c', `#include <stdio.h>
++#include <unistd.h>
++#include "plc_shm.h"
++#include "POUS.h"
++MAIN STD_RESSOURCE__MAININST;
++IEC_TIME __CURRENT_TIME;
++unsigned long long common_ticktime__ = 10000000ULL;
++void config_init__(void) {}
++void config_run__(unsigned long tick) { (void)tick; STD_RESSOURCE__MAININST.N.value++; }
++extern void plc_start(void *, unsigned long); extern void plc_stop(void); extern int plc_rt_status(void);
++static union { uint64_t align; uint8_t b[${meta.totalSize}]; } m;
++int main(void) {
++  PlcSharedMemory *h = (PlcSharedMemory *)m.b;
++  h->magic = PLC_SHM_MAGIC; h->abi_version = 2; h->header_size = 64; h->total_size = sizeof m.b;
++  h->descriptor_count = plc_variable_descriptor_count; h->generation = plc_shm_generation;
++  plc_start(m.b, 0); usleep(150000);
++  int flags = plc_rt_status(); plc_stop();
++  printf("%d %d", STD_RESSOURCE__MAININST.N.value, flags);
++  return 0;
++}
++`);
++    const cc = spawnSync('gcc', ['-std=gnu11', '-I.', 'main.c', 'plc_runtime.c', 'plc_shm.c', 'plc_variables.c', '-lpthread', '-o', 'run'], { cwd: dir, encoding: 'utf8' });
++    assert.equal(cc.status, 0, cc.stderr);
++    const run = spawnSync(path.join(dir, 'run'), { encoding: 'utf8', timeout: 5000 });
++    assert.equal(run.status, 0, run.stderr);
++    const [scans, flags] = run.stdout.split(' ').map(Number);
++    t.diagnostic(`scans=${scans} rtFlags=${flags}`);
++    assert.ok(scans >= 5, 'scan thread did not run');
++    assert.ok(flags & 4, 'priority inheritance is not active');
++});

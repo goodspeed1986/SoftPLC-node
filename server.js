@@ -13,6 +13,7 @@ const { SoftPlcEngine } = require('./backend');
 const { ModbusFieldBus } = require('./backend/modbus');
 const { PluginManager } = require('./backend/plugin-manager');
 const { IoManager } = require('./backend/io-manager');
+const { PlcSupervisor } = require('./backend/plc-supervisor');
 const { variableMatchesSubscription } = require('./backend/telemetry-filter');
 const { makeTaskInstanceName, resolveTaskDefinitions, buildTaskResourceConfig } = require('./backend/task-config-utils');
 
@@ -1073,6 +1074,8 @@ function makeClientPacket(client, diag) {
     });
 }
 
+const supervisor = new PlcSupervisor({ engine, pluginManager, ioManager });
+
 function startIoExchange() {
     let lastError = '';
     setInterval(() => {
@@ -1154,6 +1157,8 @@ function configureFileLogging(settings = readSystemSettings()) {
     try { await pluginManager.startAll(); ioManager.setChannels(pluginManager.refreshCatalog()); pluginStatus = { state: 'managed', plugins: pluginManager.list() }; }
     catch (err) { pluginStatus = { state: 'start_error', message: err.message }; console.error('[PluginManager] Start failed:', err); }
     startIoExchange();
+    engine.onBlockingBuild = () => pluginManager.heartbeat(45000);
+    supervisor.start();
     const settings = readSystemSettings(); configureFileLogging(settings); applySystemIntervals(settings);
     server.listen(Number(settings.httpPort || PORT), () => {
         const address = server.address();
@@ -1172,6 +1177,7 @@ function configureFileLogging(settings = readSystemSettings()) {
 
 async function shutdown(signal) {
     console.log(`[SoftPLC] ${signal}: shutting down services...`);
+    supervisor.stop();
     try { await pluginManager.stopAll(); } catch (err) { console.error('[PluginManager] Stop failed:', err.message); }
     try { if (engine.isRunning) engine.stop(); } catch (err) { console.error('[SoftPLC] Stop failed:', err.message); }
     try { modbus.stop(); } catch (_) {}

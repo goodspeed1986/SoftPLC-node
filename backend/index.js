@@ -153,9 +153,11 @@ class SoftPlcEngine {
             throw err;
         }
 
+        if (this.onBlockingBuild) this.onBlockingBuild();
         phaseStarted = performance.now();
         try {
             execFileSync(this.iec2cBin, ['-I', this.matiecLib, bundlePath], {
+                timeout: 20000,
                 cwd: this.workDir,
                 stdio: ['ignore', 'pipe', 'pipe']
             });
@@ -226,7 +228,7 @@ class SoftPlcEngine {
 
         phaseStarted = performance.now();
         try {
-            execFileSync(this.tccBin, tccArgs, { cwd: this.workDir, stdio: ['ignore', 'pipe', 'pipe'] });
+            execFileSync(this.tccBin, tccArgs, { timeout: 20000, cwd: this.workDir, stdio: ['ignore', 'pipe', 'pipe'] });
             phaseTimes.tinycc = performance.now() - phaseStarted;
         } catch (err) {
             phaseTimes.tinycc = performance.now() - phaseStarted;
@@ -252,6 +254,7 @@ class SoftPlcEngine {
                 plc_get_tick: lib.func('unsigned long plc_get_tick()'),
                 plc_stop: lib.func('void plc_stop()'),
                 plc_is_running: lib.func('int plc_is_running()'),
+                plc_rt_status: lib.func('int plc_rt_status()'),
                 plc_shm_lock: lib.func('void plc_shm_lock()'),
                 plc_shm_unlock: lib.func('void plc_shm_unlock()'),
                 plc_shm_get_abi_version: lib.func('uint32_t plc_shm_get_abi_version()'),
@@ -277,6 +280,17 @@ class SoftPlcEngine {
         for (const entry of fs.readdirSync(this.workDir, { withFileTypes: true })) {
             fs.rmSync(path.join(this.workDir, entry.name), { recursive: true, force: true });
         }
+    }
+
+    // The scan thread applies its settings itself, so ask a moment later.
+    _reportRealtime(fns) {
+        if (process.platform !== 'linux') return;
+        setTimeout(() => {
+            if (this.fns !== fns) return; // library already replaced or unloaded
+            const flags = fns.plc_rt_status();
+            const on = bit => (flags & bit ? 'да' : 'НЕТ');
+            console.log(`[RT] SCHED_FIFO: ${on(1)}, mlockall: ${on(2)}, mutex с наследованием приоритета: ${on(4)}`);
+        }, 200).unref();
     }
 
     /**
@@ -314,6 +328,7 @@ class SoftPlcEngine {
 
             this.isRunning = true;
             this.isPaused = false;
+            this._reportRealtime(fns);
             this.retainManager.startAutoSave(() => {
                 if (!this.bridge) return {};
                 return this.bridge.readRetainSnapshot();

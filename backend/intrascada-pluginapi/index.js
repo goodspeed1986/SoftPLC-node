@@ -81,8 +81,15 @@ module.exports = function createIntraScadaPlugin() {
         exit: (code = 0, txt = '') => { if (txt) plugin.log(txt); process.exit(Number(code) || 0); }
     };
 
+    // Dead man's switch: leaving the process is the surest way to stop polling.
+    let deadline = null;
     process.on('message', message => {
         if (!message || typeof message !== 'object') return;
+        if (message.type === 'softplc:heartbeat') {
+            clearTimeout(deadline);
+            deadline = setTimeout(() => process.exit(3), Number(message.timeoutMs) || 1000);
+            return;
+        }
         if (message.type === 'get' && message.id !== undefined) {
             const item = pending.get(message.id);
             if (item) { clearTimeout(item.timer); pending.delete(message.id); item.resolve(message.data); }
@@ -104,6 +111,7 @@ module.exports = function createIntraScadaPlugin() {
     process.on('disconnect', () => {
         for (const item of pending.values()) { clearTimeout(item.timer); item.reject(new Error('IntraSCADA host disconnected')); }
         pending.clear();
+        process.exit(3); // no host, no PLC: do not keep modules alive
     });
     return plugin;
 };

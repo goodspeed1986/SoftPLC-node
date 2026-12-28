@@ -307,6 +307,10 @@ class IoManager {
         for (const { field, direction } of this._resolved.values()) {
             if (direction === 'output') names.push(field.fullPath || field.name);
         }
+        if (Date.now() - (this._refreshedAt || 0) >= 1000) {
+            this._refreshedAt = Date.now();
+            this.lastOutputValues.clear();
+        }
         this.publishOutputs(this.engine.readOutputs(names));
     }
 
