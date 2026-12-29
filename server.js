@@ -39,7 +39,6 @@ function defaultSystemSettings() {
 function readSystemSettings() {
     const defaults = defaultSystemSettings();
     const saved = storage.readJson(SYSTEM_SETTINGS_PATH, {});
-    // Remap legacy in-installation paths to per-user locations after migration.
     const legacy = {
         projectsRoot: path.join(APP_PATHS.appRoot, 'projects'),
         libraryRoot: path.join(APP_PATHS.appRoot, 'libraries'),
@@ -219,8 +218,6 @@ function stripStComments(content) {
     return String(content || '').replace(/\(\*[\s\S]*?\*\)/g, '').replace(/^\s*\/\/.*$/gm, '');
 }
 
-// Server-side project model. CONFIGURATION PROGRAM instances are bindings, not POU declarations.
-
 function getTaskSettingsPath(projectName) {
     return path.join(PROJECTS_DIR, sanitizeProjectName(projectName), 'tasks.json');
 }
@@ -242,8 +239,6 @@ function saveTaskConfiguration(projectName, srcDir, payload) {
     const bindings = Array.isArray(payload.bindings) ? payload.bindings : [];
     const structure = scanProjectStructure(srcDir);
     const savedSettings = readTaskSettings(projectName);
-    // Ordinary saves merge partial client payloads to protect existing tasks.
-    // The task editor opts into exact replacement only after an explicit user deletion.
     const tasks = resolveTaskDefinitions(
         structure.tasks,
         savedSettings.tasks,
@@ -318,8 +313,6 @@ function scanProjectStructure(srcDir) {
         const content = fs.readFileSync(fullPath, 'utf8');
         const clean = stripStComments(content);
         const isConfig = /\bCONFIGURATION\b/i.test(clean) && /\bRESOURCE\b/i.test(clean);
-        // config.st is a controller resource/task schedule, never a POU or GVL,
-        // even when it contains VAR_GLOBAL declarations or PROGRAM instance bindings.
         const isGvl = !isConfig && (/\.gvl$/i.test(fileName) || /\bVAR_GLOBAL\b/i.test(clean));
         const pouScanText = isConfig ? '' : clean;
 
@@ -336,7 +329,6 @@ function scanProjectStructure(srcDir) {
             while ((m = bindRe.exec(clean)) !== null) {
                 taskBindings.push({ instanceName: m[1], taskName: m[2], programName: m[3], file: fileName });
             }
-            // Do not interpret CONFIGURATION metadata or declarations as POU/GVL objects.
             continue;
         }
 
@@ -446,9 +438,9 @@ engine.matiecLib = startupSettings.matiecLibPath;
 engine.forcedVars = new Map();
 
 function applyForcedVarsToBridge() {
-    if (!engine.isRunning || !engine.bridge || typeof engine.bridge.setForce !== 'function') return;
+    if (!engine.isRunning || !engine.plc) return;
     for (const [key, val] of (engine.forcedVars || new Map()).entries()) {
-        try { engine.bridge.setForce(key, val, true); }
+        try { engine.plc.setForce(key, true, val); }
         catch (err) { console.warn(`[Force] Не удалось восстановить Force для ${key}: ${err.message}`); }
     }
 }
@@ -788,7 +780,7 @@ const server = http.createServer(async (req, res) => {
                     engine.setForce(key, value, true);
                     engine.forcedVars.set(key, value);
                 } else {
-                    if (engine.isRunning && engine.bridge) engine.setForce(key, 0, false);
+                    if (engine.isRunning && engine.plc) engine.plc.setForce(key, false, 0);
                     engine.forcedVars.delete(key);
                 }
                 return sendJson(res, 200, { ok: true });
@@ -920,7 +912,16 @@ const server = http.createServer(async (req, res) => {
         if (req.method === 'POST' && url.pathname === '/api/system') {
             const { action } = await readJson(req);
             if (action === 'resetMaxScan') engine.resetDiagnostics();
-            else if (action === 'saveRetain' && engine.bridge) engine.retainManager.save(engine.bridge.readRetainSnapshot(), true);
+            else if (action === 'saveRetain' && engine.plc && engine.meta) {
+                const all = engine.plc.readOutputs();
+                const retain = {};
+                for (const e of engine.meta.variableRegistry) {
+                    if (!e.isRetain) continue;
+                    const v = all[e.fullPath] ?? all[e.name];
+                    if (v !== undefined) retain[e.name] = v;
+                }
+                engine.retainManager.save(retain, true);
+            }
             return sendJson(res, 200, { ok: true });
         }
 
@@ -932,14 +933,10 @@ const server = http.createServer(async (req, res) => {
             engine.workDir = buildDir;
             if (action === 'pause') {
                 if (!engine.isRunning) return sendJson(res, 400, { ok: false, error: 'Рантайм не запущен' });
-                if (typeof engine.pause === 'function') engine.pause();
-                else if (engine.fns && typeof engine.fns.plc_pause === 'function') { engine.fns.plc_pause(); engine.isPaused = true; }
-                else return sendJson(res, 500, { ok: false, error: 'Метод pause() / plc_pause не реализован в движке' });
+                engine.pause();
             } else if (action === 'resume') {
                 if (!engine.isRunning) { engine.start(srcDir); engine.isPaused = false; applyForcedVarsToBridge(); }
-                else if (typeof engine.resume === 'function') engine.resume();
-                else if (engine.fns && typeof engine.fns.plc_resume === 'function') { engine.fns.plc_resume(); engine.isPaused = false; }
-                else return sendJson(res, 500, { ok: false, error: 'Метод resume() / plc_resume не реализован в движке' });
+                else engine.resume();
             } else if (action === 'restart') {
                 if (engine.isRunning && typeof engine.stop === 'function') engine.stop();
                 engine.isPaused = false;
@@ -984,9 +981,6 @@ wss.on('connection', socket => {
             const names = Array.isArray(message.variableNames) ? message.variableNames : [];
             const paths = Array.isArray(message.instancePaths) ? message.instancePaths : [];
             const pouName = String(message.pouName || '').slice(0, 256);
-            // A PROGRAM is scheduled through a configured instance name (e.g.
-            // MainInst : PRG_Main). Include that root path so FB internals such
-            // as MainInst.Timer1.ET can be scoped to the selected POU.
             const configuredInstances = scanProjectStructure(getProjectSrcDir(activeProject)).taskBindings
                 .filter(binding => String(binding.programName || '').toLowerCase() === pouName.toLowerCase())
                 .map(binding => String(binding.instanceName || '').trim()).filter(Boolean);
@@ -1006,7 +1000,6 @@ let processMetricsSnapshot = { processCpuPct: 0, rssBytes: process.memoryUsage()
 let processMetricsLastSampleAt = 0;
 function sampleProcessMetrics() {
     const now = Date.now();
-    // All clients in one telemetry interval receive the same process sample.
     if (now - processMetricsLastSampleAt < 200) return processMetricsSnapshot;
     const currentAt = process.hrtime.bigint();
     const elapsedUs = Number(currentAt - processCpuPreviousAt) / 1000;
@@ -1029,8 +1022,6 @@ function sampleProcessMetrics() {
 function collectRuntimeVariables(subscription) {
     const variables = [];
     const pool = (engine.meta && (engine.meta.allVars || engine.meta.outputs)) || [];
-    // A short IEC name is not globally unique: two POUs may both declare `State`.
-    // Keep telemetry entries by compiler-provided full path, not by leaf name.
     const seen = new Set();
     const selected = [];
     for (const field of pool) {
@@ -1041,8 +1032,6 @@ function collectRuntimeVariables(subscription) {
         seen.add(key);
         const entry = {
             name, fullPath,
-            // codegen's variable registry exposes ownerType/scopeKind; older
-            // telemetry looked for pouName/scope/program, which are not emitted.
             pouName: field.pouName || field.ownerType || field.scope || field.program || '',
             ownerType: field.ownerType || '', scopeKind: field.scopeKind || '',
             direction: field.direction || '',
@@ -1051,7 +1040,6 @@ function collectRuntimeVariables(subscription) {
         };
         if (variableMatchesSubscription(entry, subscription)) selected.push(entry);
     }
-    // Read from shared memory only what this client is looking at.
     const values = engine.isRunning ? engine.readOutputs(selected.map(v => v.fullPath)) : {};
     for (const v of selected) {
         const forcedKey = v.name.toUpperCase();

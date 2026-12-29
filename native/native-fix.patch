@@ -1,0 +1,119 @@
+diff -ru orig/plc_abi.h fix/plc_abi.h
+--- orig/plc_abi.h	2026-12-29 07:28:30.428173851 +0000
++++ fix/plc_abi.h	2026-12-29 07:28:31.006172358 +0000
+@@ -18,7 +18,7 @@
+ #define PLC_SHM_HEADER_SIZE 128U
+ 
+ /* MatIEC __IEC_FORCE_FLAG — значение должно совпадать. */
+-#define PLC_IEC_FLAG_FORCE 0x01U
++#define PLC_IEC_FLAG_FORCE 0x02U
+ 
+ typedef struct {
+     const char *path;
+diff -ru orig/plc_iec_bundle.h fix/plc_iec_bundle.h
+--- orig/plc_iec_bundle.h	2026-12-29 07:28:30.504173854 +0000
++++ fix/plc_iec_bundle.h	2026-12-29 07:28:31.005412797 +0000
+@@ -17,6 +17,7 @@
+     uint32_t cmd_ring_offset;
+     uint32_t cmd_ring_capacity;
+     uint32_t restore_flags_offset;
++    void *current_time;          /* IEC_TIME __CURRENT_TIME in the IEC library */
+ };
+ 
+ #ifdef __cplusplus
+diff -ru orig/plc_loader.cc fix/plc_loader.cc
+--- orig/plc_loader.cc	2026-12-29 07:28:30.191460506 +0000
++++ fix/plc_loader.cc	2026-12-29 07:28:31.005353478 +0000
+@@ -48,19 +48,21 @@
+     auto *ft    = (const uint32_t *)lookup_sym("plc_force_table_offset");
+     auto *cr    = (const uint32_t *)lookup_sym("plc_cmd_ring_offset");
+     auto *cc    = (const uint32_t *)lookup_sym("plc_cmd_ring_capacity");
+-    auto *ci    = (void (**)(void))lookup_sym("config_init__");
+-    auto *crn   = (void (**)(unsigned long))lookup_sym("config_run__");
+-    auto *vi    = (void (**)(void))lookup_sym("plc_variables_init");
++    auto *ci    = (void (*)(void))lookup_sym("config_init__");
++    auto *crn   = (void (*)(unsigned long))lookup_sym("config_run__");
++    auto *vi    = (void (*)(void))lookup_sym("plc_variables_init");
++    void *now   = lookup_sym("__CURRENT_TIME"); /* a variable: the address is what we need */
+ 
+-    if (!descs || !count || !size || !gen || !ft || !cr || !cc || !ci || !crn || !vi) {
++    if (!descs || !count || !size || !gen || !ft || !cr || !cc || !ci || !crn || !vi || !now) {
+         fprintf(stderr, "plc_iec_load(%s): missing symbol\n", path);
+         return -3;
+     }
+ 
+     g_bundle.handle = h;
+-    g_bundle.config_init = *ci;
+-    g_bundle.config_run = *crn;
+-    g_bundle.variables_init = *vi;
++    g_bundle.config_init = ci;
++    g_bundle.config_run = crn;
++    g_bundle.variables_init = vi;
++    g_bundle.current_time = now;
+     g_bundle.descriptors = descs;
+     g_bundle.descriptor_count = *count;
+     g_bundle.shm_required_size = *size;
+diff -ru orig/plc_runtime.cc fix/plc_runtime.cc
+--- orig/plc_runtime.cc	2026-12-29 07:28:30.198995458 +0000
++++ fix/plc_runtime.cc	2026-12-29 07:28:31.006120745 +0000
+@@ -149,13 +149,14 @@
+     if (!g_shm || !g_descs) return env.Null();
+ 
+     ensure_scratch(g_shm_size);
+-    if (plc_shm_output_read_all(g_scratch.data(), g_shm_size) != 0) {
++    if (plc_shm_output_read_all(g_scratch.data(),
++                                plc_shm_header()->force_table_offset - PLC_SHM_HEADER_SIZE) != 0) {
+         Napi::Error::New(env, "output image torn; retry").ThrowAsJavaScriptException();
+         return env.Undefined();
+     }
+ 
+     Napi::Object result = Napi::Object::New(env);
+-    uint8_t *img = g_scratch.data() + PLC_SHM_HEADER_SIZE;
++    uint8_t *img = g_scratch.data(); /* offsets include the header */
+ 
+     for (uint32_t i = 0; i < g_desc_count; ++i) {
+         const PlcVariableDescriptor *d = &g_descs[i];
+diff -ru orig/plc_scan.cc fix/plc_scan.cc
+--- orig/plc_scan.cc	2026-12-29 07:28:30.194284237 +0000
++++ fix/plc_scan.cc	2026-12-29 07:28:31.005731551 +0000
+@@ -91,7 +91,7 @@
+ 
+ static void publish_one(const PlcVariableDescriptor *d)
+ {
+-    uint8_t *img = plc_shm_base() + PLC_SHM_HEADER_SIZE;
++    uint8_t *img = plc_shm_base();
+     if (d->type == PLC_TYPE_TIME)
+     {
+         struct
+@@ -200,6 +200,7 @@
+     {
+         if (g_paused)
+         {
++            plc_shm_set_state(PLC_STATE_PAUSED); /* plc_scan_pause() waits for this */
+ #if defined(_WIN32)
+             Sleep(1);
+ #else
+@@ -232,6 +233,11 @@
+             apply_force_one(i, &b->descriptors[i]);
+         }
+ 
++        /* Timers (TON, TOF, TP) read this clock. Same layout as MatIEC IEC_TIME. */
++        struct { long tv_sec; long tv_nsec; } clock_value = {
++            (long)(start / 1000000000ULL), (long)(start % 1000000000ULL)};
++        memcpy(b->current_time, &clock_value, sizeof(clock_value));
++
+         b->config_run(g_tick++);
+ 
+         /* Re-apply force after logic */
+diff -ru orig/plc_shm.cc fix/plc_shm.cc
+--- orig/plc_shm.cc	2026-12-29 07:28:30.196667866 +0000
++++ fix/plc_shm.cc	2026-12-29 07:28:31.005805580 +0000
+@@ -87,7 +87,7 @@
+     for (int attempt = 0; attempt < 8; ++attempt) {
+         uint32_t s1 = atomic_load_explicit(&h->out_seq, memory_order_acquire);
+         if (s1 & 1U) { cpu_relax(); continue; }
+-        memcpy(dst, out_image(), size);
++        memcpy((uint8_t *)dst + PLC_SHM_HEADER_SIZE, out_image(), size);
+         atomic_thread_fence(memory_order_acquire);
+         uint32_t s2 = atomic_load_explicit(&h->out_seq, memory_order_relaxed);
+         if (s1 == s2) return 0;

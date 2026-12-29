@@ -1,0 +1,1 @@
+cmd_Release/plc_runtime.node := c++ -bundle -undefined dynamic_lookup -Wl,-search_paths_first -mmacosx-version-min=11.0 -arch arm64 -L./Release -stdlib=libc++  -o Release/plc_runtime.node Release/obj.target/plc_runtime/plc_runtime.o Release/obj.target/plc_runtime/plc_shm.o Release/obj.target/plc_runtime/plc_scan.o Release/obj.target/plc_runtime/plc_loader.o 
