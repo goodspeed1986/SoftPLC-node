@@ -48,7 +48,6 @@ extern const uint32_t plc_shm_generation;
 extern const uint32_t plc_force_table_offset;
 extern const uint32_t plc_cmd_ring_offset;
 extern const uint32_t plc_cmd_ring_capacity;
-extern const uint32_t plc_restore_flags_offset;
 
 void config_init__(void);
 void config_run__(unsigned long tick);

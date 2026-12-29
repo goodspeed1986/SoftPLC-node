@@ -277,7 +277,7 @@ class SoftPlcEngine {
             const on = bit => (flags & bit ? 'да' : 'НЕТ');
             console.log(
                 `[RT] SCHED_FIFO: ${on(1)}, stack mlock: ${on(2)}, ` +
-                `PRIO_INHERIT: ${on(4)}, code mlock: ${on(8)}, SAB mlock: ${on(16)}`
+                `code mlock: ${on(8)}, SHM mlock: ${on(16)}, program mlock: ${on(32)}`
             );
         }, 200).unref();
     }

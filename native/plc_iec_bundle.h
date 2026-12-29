@@ -5,7 +5,6 @@
 #include "plc_abi.h"
 
 struct IecBundle {
-    void *handle;
     void (*config_init)(void);
     void (*config_run)(unsigned long);
     void (*variables_init)(void);
@@ -16,7 +15,6 @@ struct IecBundle {
     uint32_t force_table_offset;
     uint32_t cmd_ring_offset;
     uint32_t cmd_ring_capacity;
-    uint32_t restore_flags_offset;
     void *current_time;          /* IEC_TIME __CURRENT_TIME in the IEC library */
 };
 

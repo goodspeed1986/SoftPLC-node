@@ -39,8 +39,7 @@ uint8_t         *plc_shm_base(void)   { return g_base; }
 int plc_shm_create(void *buf, uint32_t size, uint32_t desc_count,
                    uint32_t generation,
                    uint32_t force_table_offset, uint32_t force_entry_size,
-                   uint32_t cmd_ring_offset, uint32_t cmd_ring_capacity,
-                   uint32_t restore_flags_offset) {
+                   uint32_t cmd_ring_offset, uint32_t cmd_ring_capacity) {
     if (!buf || size < PLC_SHM_HEADER_SIZE) return -1;
     memset(buf, 0, PLC_SHM_HEADER_SIZE);
     g_base = (uint8_t *)buf;
@@ -62,7 +61,6 @@ int plc_shm_create(void *buf, uint32_t size, uint32_t desc_count,
     h->cmd_ring_offset = cmd_ring_offset;
     h->cmd_ring_capacity = cmd_ring_capacity;
     h->cmd_ring_entry_size = sizeof(PlcCmdEntry);
-    h->restore_flags_offset = restore_flags_offset;
 
     /* Zero the ring header so head=tail=0. */
     PlcCmdRingHeader *r = cmd_ring();

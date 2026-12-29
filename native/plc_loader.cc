@@ -58,7 +58,6 @@ extern "C" int plc_iec_load(const char *path) {
         return -3;
     }
 
-    g_bundle.handle = h;
     g_bundle.config_init = ci;
     g_bundle.config_run = crn;
     g_bundle.variables_init = vi;

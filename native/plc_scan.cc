@@ -192,14 +192,6 @@ static void drain_commands(IecBundle *b)
             atomic_store_explicit(&h->overrun_count, 0, memory_order_relaxed);
             break;
         }
-        case PLC_CMD_PAUSE:
-            g_paused = true;
-            plc_shm_set_state(PLC_STATE_PAUSED);
-            break;
-        case PLC_CMD_RESUME:
-            g_paused = false;
-            plc_shm_set_state(PLC_STATE_RUN);
-            break;
         default:
             break;
         }
@@ -210,7 +202,7 @@ static void drain_commands(IecBundle *b)
 
 static void scan_loop()
 {
-    uint64_t cycle_ns = 10000000ULL; /* overwritten on first cycle */
+    const uint64_t cycle_ns = 10000000ULL; /* fixed 10 ms scan period */
     uint64_t next_ns = now_ns();
 
     while (g_running)
@@ -336,21 +328,22 @@ static int mlock_phdr_cb(struct dl_phdr_info *info, size_t, void *data)
     {
         if (info->dlpi_phdr[i].p_type != PT_LOAD)
             continue;
-        mlock((void *)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr),
-              info->dlpi_phdr[i].p_memsz);
+        if (mlock((void *)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr),
+                  info->dlpi_phdr[i].p_memsz) != 0)
+            return -1;
     }
     return 1;
 }
-static int mlock_own_code()
+static int mlock_module(const void *address)
 {
-    uintptr_t me = (uintptr_t)&mlock_own_code;
+    uintptr_t me = (uintptr_t)address;
     return dl_iterate_phdr(mlock_phdr_cb, &me) > 0 ? 0 : -1;
 }
 #elif defined(__APPLE__)
-static int mlock_own_code()
+static int mlock_module(const void *address)
 {
     Dl_info info;
-    if (!dladdr((void *)&mlock_own_code, &info) || !info.dli_fbase)
+    if (!dladdr(address, &info) || !info.dli_fbase)
         return -1;
     const struct mach_header_64 *mh = (const struct mach_header_64 *)info.dli_fbase;
     if (mh->magic != MH_MAGIC_64)
@@ -389,8 +382,14 @@ static int mlock_own_code()
     return locked > 0 ? 0 : -1;
 }
 #else
-static int mlock_own_code() { return -1; }
+static int mlock_module(const void *) { return -1; }
 #endif
+
+/* The exchange buffer and the user program (code and variables). Locked from
+ * the Node thread before the scan thread starts. */
+static volatile int g_mem_flags = 0; /* 16: shm, 32: program */
+static void *g_locked_shm = nullptr;
+static size_t g_locked_shm_size = 0;
 
 static void rt_setup()
 {
@@ -400,7 +399,7 @@ static void rt_setup()
     p.sched_priority = 80;
     if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &p) == 0)
         g_rt_flags |= 1;
-    if (mlock_own_code() == 0)
+    if (mlock_module((const void *)&rt_setup) == 0)
         g_rt_flags |= 8;
 #endif
 }
@@ -467,6 +466,12 @@ extern "C"
             b->config_init();
         if (b && b->variables_init)
             b->variables_init();
+        g_mem_flags &= ~32;
+#if defined(__linux__) || defined(__APPLE__)
+        /* Old libraries stay locked: they are never unloaded and are a few KB. */
+        if (b && b->config_run && mlock_module((const void *)b->config_run) == 0)
+            g_mem_flags |= 32;
+#endif
         free(g_before_force);
         free(g_is_forced);
         size_t count = b ? b->descriptor_count : 0;
@@ -552,6 +557,31 @@ extern "C"
     }
 
     int plc_scan_is_running() { return g_running && g_thread_started; }
-    int plc_rt_status() { return g_rt_flags; }
+    int plc_rt_status() { return g_rt_flags | g_mem_flags; }
+
+    void plc_rt_lock_shm(void *addr, size_t size)
+    {
+#if defined(__linux__) || defined(__APPLE__)
+        if (mlock(addr, size) == 0)
+        {
+            g_locked_shm = addr;
+            g_locked_shm_size = size;
+            g_mem_flags |= 16;
+        }
+#else
+        (void)addr;
+        (void)size;
+#endif
+    }
+
+    void plc_rt_unlock_shm()
+    {
+#if defined(__linux__) || defined(__APPLE__)
+        if (g_locked_shm)
+            munlock(g_locked_shm, g_locked_shm_size);
+#endif
+        g_locked_shm = nullptr;
+        g_mem_flags &= ~16;
+    }
 
 } // extern "C"

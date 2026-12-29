@@ -18,6 +18,8 @@ extern "C" {
     void plc_scan_stop();
     int  plc_scan_is_running();
     int  plc_rt_status();
+    void plc_rt_lock_shm(void *addr, size_t size);
+    void plc_rt_unlock_shm();
     void plc_shm_destroy();
 }
 
@@ -49,6 +51,7 @@ Napi::Value Open(const Napi::CallbackInfo &info) {
     if (g_shm) {
         plc_scan_stop();
         plc_shm_destroy();
+        plc_rt_unlock_shm();
         free(g_shm);
         g_shm = nullptr;
         g_shm_size = 0;
@@ -93,9 +96,9 @@ Napi::Value Open(const Napi::CallbackInfo &info) {
 
     if (plc_shm_create(g_shm, g_shm_size, g_desc_count, b->generation,
                        b->force_table_offset, 32,
-                       b->cmd_ring_offset, b->cmd_ring_capacity,
-                       /* restore_flags_offset */ 0) != 0) {
+                       b->cmd_ring_offset, b->cmd_ring_capacity) != 0) {
         Napi::Error::New(env, "plc_shm_create failed").ThrowAsJavaScriptException();
+        plc_rt_unlock_shm();
         free(g_shm);
         g_shm = nullptr;
         g_descs = nullptr;
@@ -104,6 +107,7 @@ Napi::Value Open(const Napi::CallbackInfo &info) {
         return env.Undefined();
     }
 
+    plc_rt_lock_shm(g_shm, g_shm_size);
     ensure_scratch(g_shm_size);
     return env.Undefined();
 }
@@ -112,7 +116,7 @@ Napi::Value Close(const Napi::CallbackInfo &info) {
     Napi::Env env = info.Env();
     plc_scan_stop();
     plc_shm_destroy();
-    if (g_shm) { free(g_shm); g_shm = nullptr; }
+    if (g_shm) { plc_rt_unlock_shm(); free(g_shm); g_shm = nullptr; }
     g_descs = nullptr;
     g_desc_count = 0;
     g_shm_size = 0;

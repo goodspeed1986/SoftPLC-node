@@ -24,6 +24,7 @@ class Plc {
     setForce(name, enabled, value) { native.setForce(name, enabled, value); }
 
     readDiag() { return native.readDiag(); }
+    resetDiagnostics() { native.resetDiagnostics(); }
     close() { native.close(); this._opened = false; }
 }
 

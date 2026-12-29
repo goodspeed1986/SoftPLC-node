@@ -14,11 +14,8 @@ extern "C" {
 #define PLC_STATE_PAUSED  3U
 #define PLC_STATE_STOPPED 4U
 
-#define PLC_CMD_NOP        0U
 #define PLC_CMD_WRITE_VAR  1U
 #define PLC_CMD_RESET_DIAG 2U
-#define PLC_CMD_PAUSE      3U
-#define PLC_CMD_RESUME     4U
 
 typedef struct {
     uint32_t magic;
@@ -34,7 +31,6 @@ typedef struct {
     _Atomic uint32_t overrun_count;
     _Atomic uint32_t target_cycle_us;
     _Atomic int32_t  last_jitter_us;
-    _Atomic uint32_t cmd_flags;          /* bit0 = reset diag */
     _Atomic uint32_t runtime_state;
     _Atomic uint64_t scan_heartbeat;
 
@@ -43,8 +39,7 @@ typedef struct {
     uint32_t cmd_ring_offset;
     uint32_t cmd_ring_capacity;
     uint32_t cmd_ring_entry_size;        /* 32 */
-    uint32_t restore_flags_offset;
-    uint32_t reserved[10];
+    uint32_t reserved[12];
 } PlcSharedMemory;                       /* 128 bytes, 8-aligned */
 
 typedef struct {
@@ -75,8 +70,7 @@ typedef struct {
 int  plc_shm_create(void *buf, uint32_t size, uint32_t desc_count,
                     uint32_t generation,
                     uint32_t force_table_offset, uint32_t force_entry_size,
-                    uint32_t cmd_ring_offset, uint32_t cmd_ring_capacity,
-                    uint32_t restore_flags_offset);
+                    uint32_t cmd_ring_offset, uint32_t cmd_ring_capacity);
 void plc_shm_destroy(void);
 
 PlcSharedMemory *plc_shm_header(void);
