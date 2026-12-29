@@ -123,7 +123,8 @@ function computeLayout(outputs) {
     // 4. Command ring: 32-byte header + capacity * 32-byte entries.
     off = (off + 7) & ~7;
     const cmdRingOffset = off;
-    const cmdRingCapacity = 1024;
+    // Room for restoring or writing every variable at least twice between scans.
+    const cmdRingCapacity = Math.max(1024, outputs.length * 2);
     const cmdRingEntrySize = 32;
     off += 32 + cmdRingCapacity * cmdRingEntrySize;
 

@@ -1,194 +1,110 @@
 #include "plc_shm_internal.h"
-#include <string.h>
-#if defined(_WIN32)
-  #include <windows.h>
-  static inline void reader_wait() { Sleep(1); }
-#else
-  #include <unistd.h>
-  static inline void reader_wait() { usleep(50); }
-#endif
+#include "plc_iec_bundle.h"
+#include <chrono>
+#include <cstring>
+#include <new>
+#include <thread>
 
-#if defined(_MSC_VER)
-  #include <intrin.h>
-  static inline void cpu_relax() { _mm_pause(); }
-#elif defined(__aarch64__)
-  static inline void cpu_relax() { __asm__ __volatile__("yield"); }
-#else
-  static inline void cpu_relax() { __asm__ __volatile__("" ::: "memory"); }
-#endif
-
-static uint8_t *g_base = nullptr;
-
-static inline PlcSharedMemory *hdr() { return (PlcSharedMemory *)g_base; }
-static inline uint8_t *out_image() { return g_base + PLC_SHM_HEADER_SIZE; }
-static inline PlcForceEntry *force_table() {
-    return (PlcForceEntry *)(g_base + hdr()->force_table_offset);
+static PlcForceEntry *force_table(uint8_t *mem) {
+    return (PlcForceEntry *)(mem + plc_shm_header(mem)->force_table_offset);
 }
-static inline PlcCmdRingHeader *cmd_ring() {
-    return (PlcCmdRingHeader *)(g_base + hdr()->cmd_ring_offset);
+static PlcCmdRingHeader *cmd_ring(uint8_t *mem) {
+    return (PlcCmdRingHeader *)(mem + plc_shm_header(mem)->cmd_ring_offset);
 }
-static inline PlcCmdEntry *cmd_ring_entries() {
-    return (PlcCmdEntry *)(g_base + hdr()->cmd_ring_offset + sizeof(PlcCmdRingHeader));
+static PlcCmdEntry *cmd_entries(uint8_t *mem) {
+    return (PlcCmdEntry *)((uint8_t *)cmd_ring(mem) + sizeof(PlcCmdRingHeader));
 }
 
-extern "C" {
-
-PlcSharedMemory *plc_shm_header(void) { return hdr(); }
-uint8_t         *plc_shm_base(void)   { return g_base; }
-
-int plc_shm_create(void *buf, uint32_t size, uint32_t desc_count,
-                   uint32_t generation,
-                   uint32_t force_table_offset, uint32_t force_entry_size,
-                   uint32_t cmd_ring_offset, uint32_t cmd_ring_capacity) {
-    if (!buf || size < PLC_SHM_HEADER_SIZE) return -1;
-    memset(buf, 0, PLC_SHM_HEADER_SIZE);
-    g_base = (uint8_t *)buf;
-
-    PlcSharedMemory *h = hdr();
+void plc_shm_init(uint8_t *mem, const IecBundle &iec) {
+    PlcSharedMemory *h = new (mem) PlcSharedMemory();
     h->magic = PLC_SHM_MAGIC;
     h->abi_version = PLC_ABI_VERSION;
     h->header_size = PLC_SHM_HEADER_SIZE;
-    h->total_size = size;
-    h->descriptor_count = desc_count;
-    h->generation = generation;
-    atomic_store_explicit(&h->out_seq, 0, memory_order_relaxed);
-    atomic_store_explicit(&h->runtime_state, PLC_STATE_INIT, memory_order_relaxed);
-    atomic_store_explicit(&h->target_cycle_us, 10000, memory_order_relaxed);
-    atomic_store_explicit(&h->scan_heartbeat, 0, memory_order_relaxed);
-
-    h->force_table_offset = force_table_offset;
-    h->force_entry_size = force_entry_size;
-    h->cmd_ring_offset = cmd_ring_offset;
-    h->cmd_ring_capacity = cmd_ring_capacity;
-    h->cmd_ring_entry_size = sizeof(PlcCmdEntry);
-
-    /* Zero the ring header so head=tail=0. */
-    PlcCmdRingHeader *r = cmd_ring();
-    r->capacity = cmd_ring_capacity;
-    r->entry_size = sizeof(PlcCmdEntry);
-    atomic_store_explicit(&r->head, 0, memory_order_relaxed);
-    atomic_store_explicit(&r->tail, 0, memory_order_relaxed);
-    return 0;
+    h->total_size = iec.shm_required_size;
+    h->descriptor_count = iec.descriptor_count;
+    h->generation = iec.generation;
+    h->force_table_offset = iec.force_table_offset;
+    h->cmd_ring_offset = iec.cmd_ring_offset;
+    h->cmd_ring_capacity = iec.cmd_ring_capacity;
+    h->runtime_state.store(PLC_STATE_INIT);
+    h->target_cycle_us.store((uint32_t)(iec.cycle_ns / 1000ULL));
+    for (uint32_t i = 0; i < iec.descriptor_count; ++i) new (&force_table(mem)[i]) PlcForceEntry();
+    PlcCmdRingHeader *r = new (cmd_ring(mem)) PlcCmdRingHeader();
+    r->capacity = iec.cmd_ring_capacity;
 }
-
-void plc_shm_destroy(void) { g_base = nullptr; }
 
 /* ---------- Seqlock output image ---------- */
 
-void plc_shm_output_begin(void) {
-    PlcSharedMemory *h = hdr();
-    atomic_fetch_add_explicit(&h->out_seq, 1, memory_order_relaxed);
-    atomic_thread_fence(memory_order_release);
+void plc_shm_output_begin(uint8_t *mem) {
+    plc_shm_header(mem)->out_seq.fetch_add(1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
 }
 
-void plc_shm_output_end(void) {
-    PlcSharedMemory *h = hdr();
-    atomic_thread_fence(memory_order_release);
-    atomic_fetch_add_explicit(&h->out_seq, 1, memory_order_relaxed);
+void plc_shm_output_end(uint8_t *mem) {
+    plc_shm_header(mem)->out_seq.fetch_add(1, std::memory_order_release);
 }
 
-int plc_shm_output_read_all(void *dst, uint32_t size) {
-    PlcSharedMemory *h = hdr();
-    /* Only the reader (Node) waits; the scan thread is never blocked.
-     * The pauses let a publication that is in progress finish. */
+int plc_shm_output_read(uint8_t *mem, uint8_t *dst, uint32_t end) {
+    PlcSharedMemory *h = plc_shm_header(mem);
+    /* Only the reader waits; the pauses let a publication finish. */
     for (int attempt = 0; attempt < 1000; ++attempt) {
-        uint32_t s1 = atomic_load_explicit(&h->out_seq, memory_order_acquire);
+        uint32_t s1 = h->out_seq.load(std::memory_order_acquire);
         if (!(s1 & 1U)) {
-            memcpy((uint8_t *)dst + PLC_SHM_HEADER_SIZE, out_image(), size);
-            atomic_thread_fence(memory_order_acquire);
-            if (atomic_load_explicit(&h->out_seq, memory_order_relaxed) == s1) return 0;
+            memcpy(dst + PLC_SHM_HEADER_SIZE, mem + PLC_SHM_HEADER_SIZE, end - PLC_SHM_HEADER_SIZE);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (h->out_seq.load(std::memory_order_relaxed) == s1) return 0;
         }
-        reader_wait();
-    }
-    return -1; /* at least 50 ms without a stable image: the scan thread is stuck */
-}
-
-/* ---------- SPSC command ring ---------- */
-
-int plc_shm_cmd_push(uint32_t opcode, uint32_t desc_index,
-                     uint64_t value_lo, uint64_t value_hi) {
-    PlcCmdRingHeader *r = cmd_ring();
-    uint64_t tail = atomic_load_explicit(&r->tail, memory_order_relaxed);
-    uint64_t head = atomic_load_explicit(&r->head, memory_order_acquire);
-    if (tail - head >= r->capacity) return -1;
-    PlcCmdEntry *e = &cmd_ring_entries()[tail % r->capacity];
-    e->opcode = opcode;
-    e->desc_index = desc_index;
-    e->value_lo = value_lo;
-    e->value_hi = value_hi;
-    e->pad = 0;
-    atomic_store_explicit(&r->tail, tail + 1, memory_order_release);
-    return 0;
-}
-
-int plc_shm_cmd_pop(PlcCmdEntry *out) {
-    PlcCmdRingHeader *r = cmd_ring();
-    uint64_t head = atomic_load_explicit(&r->head, memory_order_relaxed);
-    uint64_t tail = atomic_load_explicit(&r->tail, memory_order_acquire);
-    if (head == tail) return -1;
-    PlcCmdEntry *e = &cmd_ring_entries()[head % r->capacity];
-    *out = *e;
-    atomic_store_explicit(&r->head, head + 1, memory_order_release);
-    return 0;
-}
-
-/* ---------- Force table (seq-protected per entry) ---------- */
-
-void plc_shm_force_set(uint32_t force_index, int enabled,
-                       uint64_t value_lo, uint64_t value_hi) {
-    PlcForceEntry *f = &force_table()[force_index];
-    /* odd → update → even */
-    atomic_fetch_add_explicit(&f->seq, 1, memory_order_release);
-    atomic_store_explicit(&f->value_lo, value_lo, memory_order_relaxed);
-    atomic_store_explicit(&f->value_hi, value_hi, memory_order_relaxed);
-    atomic_store_explicit(&f->flag, enabled ? 1U : 0U, memory_order_release);
-    atomic_fetch_add_explicit(&f->seq, 1, memory_order_release);
-}
-
-int plc_shm_force_get(uint32_t force_index, int *enabled,
-                      uint64_t *value_lo, uint64_t *value_hi) {
-    PlcForceEntry *f = &force_table()[force_index];
-    for (int attempt = 0; attempt < 8; ++attempt) {
-        uint64_t s1 = atomic_load_explicit(&f->seq, memory_order_acquire);
-        if (s1 & 1ULL) { cpu_relax(); continue; }
-        uint32_t flag = atomic_load_explicit(&f->flag, memory_order_relaxed);
-        uint64_t lo = atomic_load_explicit(&f->value_lo, memory_order_relaxed);
-        uint64_t hi = atomic_load_explicit(&f->value_hi, memory_order_relaxed);
-        uint64_t s2 = atomic_load_explicit(&f->seq, memory_order_relaxed);
-        if (s1 == s2) {
-            *enabled = (flag != 0);
-            *value_lo = lo;
-            *value_hi = hi;
-            return 0;
-        }
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
     }
     return -1;
 }
 
-/* ---------- Diagnostics ---------- */
+/* ---------- SPSC command ring ---------- */
 
-void plc_shm_heartbeat(void) {
-    atomic_store_explicit(&hdr()->scan_heartbeat, plc_shm_get_heartbeat() + 1,
-                          memory_order_release);
+int plc_shm_cmd_push(uint8_t *mem, uint32_t opcode, uint32_t desc_index, uint64_t lo, uint64_t hi) {
+    PlcCmdRingHeader *r = cmd_ring(mem);
+    uint64_t tail = r->tail.load(std::memory_order_relaxed);
+    if (tail - r->head.load(std::memory_order_acquire) >= r->capacity) return -1;
+    cmd_entries(mem)[tail % r->capacity] = PlcCmdEntry{opcode, desc_index, lo, hi, 0};
+    r->tail.store(tail + 1, std::memory_order_release);
+    return 0;
 }
-uint64_t plc_shm_get_heartbeat(void) {
-    return atomic_load_explicit(&hdr()->scan_heartbeat, memory_order_acquire);
+
+int plc_shm_cmd_pop(uint8_t *mem, PlcCmdEntry *out) {
+    PlcCmdRingHeader *r = cmd_ring(mem);
+    uint64_t head = r->head.load(std::memory_order_relaxed);
+    if (head == r->tail.load(std::memory_order_acquire)) return -1;
+    *out = cmd_entries(mem)[head % r->capacity];
+    r->head.store(head + 1, std::memory_order_release);
+    return 0;
 }
-void plc_shm_set_state(uint32_t s) {
-    atomic_store_explicit(&hdr()->runtime_state, s, memory_order_release);
+
+/* ---------- Force table ---------- */
+
+void plc_shm_force_set(uint8_t *mem, uint32_t index, int enabled, uint64_t lo, uint64_t hi) {
+    PlcForceEntry *f = &force_table(mem)[index];
+    f->seq.fetch_add(1, std::memory_order_acq_rel);
+    f->value_lo.store(lo, std::memory_order_relaxed);
+    f->value_hi.store(hi, std::memory_order_relaxed);
+    f->flag.store(enabled ? 1U : 0U, std::memory_order_relaxed);
+    f->seq.fetch_add(1, std::memory_order_release);
 }
-uint32_t plc_shm_get_state(void) {
-    return atomic_load_explicit(&hdr()->runtime_state, memory_order_acquire);
-}
-void plc_shm_update_scan_time(uint64_t elapsed_ns, uint64_t cycle_ns) {
-    PlcSharedMemory *h = hdr();
-    uint32_t us = (uint32_t)(elapsed_ns / 1000ULL);
-    atomic_store_explicit(&h->last_scan_us, us, memory_order_relaxed);
-    uint32_t prev = atomic_load_explicit(&h->max_scan_us, memory_order_relaxed);
-    if (us > prev) atomic_store_explicit(&h->max_scan_us, us, memory_order_relaxed);
-    if (elapsed_ns > cycle_ns) {
-        atomic_fetch_add_explicit(&h->overrun_count, 1U, memory_order_relaxed);
+
+int plc_shm_force_get(uint8_t *mem, uint32_t index, int *enabled, uint64_t *lo, uint64_t *hi) {
+    PlcForceEntry *f = &force_table(mem)[index];
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        uint64_t s1 = f->seq.load(std::memory_order_acquire);
+        if (s1 & 1ULL) continue;
+        uint32_t flag = f->flag.load(std::memory_order_relaxed);
+        uint64_t l = f->value_lo.load(std::memory_order_relaxed);
+        uint64_t h = f->value_hi.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (f->seq.load(std::memory_order_relaxed) == s1) {
+            *enabled = flag != 0;
+            *lo = l;
+            *hi = h;
+            return 0;
+        }
     }
+    return -1; /* keep the previous state until the next scan */
 }
-
-} // extern "C"

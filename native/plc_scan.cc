@@ -1,11 +1,13 @@
+/* Scan thread: cycle, Force, commands and the switch to a new program. */
 #include "plc_shm_internal.h"
-#include <cstring>
-#include <cstdio>
-#include <ctime>
-#include <cerrno>
-#include <cstdint>
-#include <cstdlib> /* no C++ containers: libc++ <atomic> clashes with <stdatomic.h> */
 #include "plc_iec_bundle.h"
+#include "plc_scan.h"
+#include <cerrno>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <ctime>
+#include <thread>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -31,241 +33,180 @@ static pthread_t g_thread;
 #define PLC_SCAN_STACK_SIZE (1024U * 1024U)
 #endif
 
-extern IecBundle *plc_iec_current(void);
-
-static volatile bool g_running = false;
-static volatile bool g_paused = false;
-static volatile bool g_thread_started = false;
+/* g_current changes only in the scan thread (or here while it is not running). */
+static std::atomic<PlcProgram *> g_current{nullptr};
+static std::atomic<PlcProgram *> g_pending{nullptr};
+static std::atomic<bool> g_running{false};
+static std::atomic<bool> g_paused{false};
+static std::atomic<bool> g_pause_ack{false};
+static std::atomic<int> g_rt_flags{0};
+static std::atomic<int> g_mem_flags{0}; /* 16: shm, 32: program */
+static bool g_thread_started = false;   /* Node thread only */
 static unsigned long g_tick = 0;
-static volatile int g_rt_flags = 0;
 
 static uint64_t now_ns()
 {
-#if defined(_WIN32)
-    LARGE_INTEGER f, c;
-    QueryPerformanceFrequency(&f);
-    QueryPerformanceCounter(&c);
-    return (uint64_t)((double)c.QuadPart * 1e9 / (double)f.QuadPart);
-#elif defined(__APPLE__)
-    static mach_timebase_info_data_t tb = {0, 0};
-    if (tb.denom == 0)
-        mach_timebase_info(&tb);
-    return (uint64_t)mach_absolute_time() * tb.numer / tb.denom;
-#else
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
-#endif
+    return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-/* Values as they were before Force, restored on Unforce. Sized in
- * plc_scan_start(), so the scan thread never allocates. */
-static uint64_t *g_before_force = nullptr;
-static uint8_t *g_is_forced = nullptr;
-
-/* ---------- Apply force to IEC variable ---------- */
-
-static void apply_force_one(uint32_t descriptor_index, const PlcVariableDescriptor *d)
+static void apply_force_one(PlcProgram *p, uint32_t i)
 {
+    const PlcVariableDescriptor *d = &p->iec.descriptors[i];
     if (d->type == PLC_TYPE_TIME)
         return;
     int enabled = 0;
     uint64_t lo = 0, hi = 0;
-    if (plc_shm_force_get(descriptor_index, &enabled, &lo, &hi) != 0)
+    if (plc_shm_force_get(p->mem, i, &enabled, &lo, &hi) != 0)
         return;
     if (enabled)
     {
-        if (!g_is_forced[descriptor_index])
+        if (!p->is_forced[i])
         {
-            memcpy(&g_before_force[descriptor_index], d->iec_value, d->value_size);
-            g_is_forced[descriptor_index] = 1;
+            memcpy(&p->before_force[i], d->iec_value, d->value_size);
+            p->is_forced[i] = 1;
         }
         if (d->iec_flags)
             *d->iec_flags |= PLC_IEC_FLAG_FORCE;
         if (d->type == PLC_TYPE_BOOL)
-        {
-            *(uint8_t *)d->iec_value = (lo != 0) ? 1 : 0;
-        }
+            *(uint8_t *)d->iec_value = lo != 0;
         else
-        {
             memcpy(d->iec_value, &lo, d->value_size);
-        }
     }
     else
     {
-        if (g_is_forced[descriptor_index])
+        if (p->is_forced[i])
         {
-            /* If the program computes this variable, it overwrites it anyway. */
-            memcpy(d->iec_value, &g_before_force[descriptor_index], d->value_size);
-            g_is_forced[descriptor_index] = 0;
+            memcpy(d->iec_value, &p->before_force[i], d->value_size);
+            p->is_forced[i] = 0;
         }
         if (d->iec_flags)
             *d->iec_flags &= (uint8_t)~PLC_IEC_FLAG_FORCE;
     }
 }
 
-/* ---------- Publish one field into output image ---------- */
-
-static void publish_one(const PlcVariableDescriptor *d)
+static void publish(PlcProgram *p)
 {
-    uint8_t *img = plc_shm_base();
-    if (d->type == PLC_TYPE_TIME)
+    plc_shm_output_begin(p->mem);
+    for (uint32_t i = 0; i < p->iec.descriptor_count; ++i)
     {
-        struct
+        const PlcVariableDescriptor *d = &p->iec.descriptors[i];
+        if (d->type == PLC_TYPE_TIME)
         {
-            int64_t sec;
-            int64_t nsec;
-        } t;
-        memcpy(&t, d->iec_value, sizeof(t) < d->value_size ? sizeof(t) : d->value_size);
-        atomic_store_explicit((_Atomic uint64_t *)(img + d->output_sec_offset),
-                              (uint64_t)t.sec, memory_order_relaxed);
-        atomic_store_explicit((_Atomic uint64_t *)(img + d->output_nsec_offset),
-                              (uint64_t)t.nsec, memory_order_relaxed);
-    }
-    else if (d->type == PLC_TYPE_BOOL)
-    {
-        uint8_t v = *(uint8_t *)d->iec_value ? 1 : 0;
-        atomic_store_explicit((_Atomic uint8_t *)(img + d->output_offset),
-                              v, memory_order_relaxed);
-    }
-    else
-    {
-        switch (d->value_size)
+            int64_t t[2] = {0, 0};
+            memcpy(t, d->iec_value, d->value_size < sizeof(t) ? d->value_size : sizeof(t));
+            memcpy(p->mem + d->output_sec_offset, &t[0], 8);
+            memcpy(p->mem + d->output_nsec_offset, &t[1], 8);
+        }
+        else
         {
-        case 1:
-            atomic_store_explicit((_Atomic uint8_t *)(img + d->output_offset),
-                                  *(uint8_t *)d->iec_value, memory_order_relaxed);
-            break;
-        case 2:
-            atomic_store_explicit((_Atomic uint16_t *)(img + d->output_offset),
-                                  *(uint16_t *)d->iec_value, memory_order_relaxed);
-            break;
-        case 4:
-            atomic_store_explicit((_Atomic uint32_t *)(img + d->output_offset),
-                                  *(uint32_t *)d->iec_value, memory_order_relaxed);
-            break;
-        case 8:
-            atomic_store_explicit((_Atomic uint64_t *)(img + d->output_offset),
-                                  *(uint64_t *)d->iec_value, memory_order_relaxed);
-            break;
-        default:
-            memcpy(img + d->output_offset, d->iec_value, d->value_size);
-            break;
+            memcpy(p->mem + d->output_offset, d->iec_value, d->value_size);
         }
     }
+    plc_shm_output_end(p->mem);
 }
 
-/* ---------- Drain command ring ---------- */
-
-static void drain_commands(IecBundle *b)
+static void drain_commands(PlcProgram *p)
 {
     PlcCmdEntry cmd;
-    while (plc_shm_cmd_pop(&cmd) == 0)
+    while (plc_shm_cmd_pop(p->mem, &cmd) == 0)
     {
-        switch (cmd.opcode)
+        if (cmd.opcode == PLC_CMD_WRITE_VAR && cmd.desc_index < p->iec.descriptor_count)
         {
-        case PLC_CMD_WRITE_VAR:
-        {
-            if (cmd.desc_index >= b->descriptor_count)
-                break;
-            const PlcVariableDescriptor *d = &b->descriptors[cmd.desc_index];
-            if (d->type == PLC_TYPE_TIME)
-            {
-                struct
-                {
-                    int64_t sec;
-                    int64_t nsec;
-                } t = {
-                    (int64_t)cmd.value_lo, (int64_t)cmd.value_hi};
-                memcpy(d->iec_value, &t, d->value_size < sizeof(t) ? d->value_size : sizeof(t));
-            }
-            else
-            {
+            const PlcVariableDescriptor *d = &p->iec.descriptors[cmd.desc_index];
+            if (d->type != PLC_TYPE_TIME)
                 memcpy(d->iec_value, &cmd.value_lo, d->value_size);
-            }
-            break;
         }
-        case PLC_CMD_RESET_DIAG:
+        else if (cmd.opcode == PLC_CMD_RESET_DIAG)
         {
-            PlcSharedMemory *h = plc_shm_header();
-            atomic_store_explicit(&h->max_scan_us, 0, memory_order_relaxed);
-            atomic_store_explicit(&h->overrun_count, 0, memory_order_relaxed);
-            break;
-        }
-        default:
-            break;
+            PlcSharedMemory *h = plc_shm_header(p->mem);
+            h->max_scan_us.store(0);
+            h->overrun_count.store(0);
         }
     }
 }
 
-/* ---------- Scan loop ---------- */
+/* Runs between two scans, so both programs are at rest. */
+static void switch_program(PlcProgram *from, PlcProgram *to)
+{
+    drain_commands(from);
+    for (const PlcMigration &m : to->migration)
+    {
+        const PlcVariableDescriptor *a = &from->iec.descriptors[m.from];
+        const PlcVariableDescriptor *b = &to->iec.descriptors[m.to];
+        memcpy(b->iec_value, a->iec_value, b->value_size); /* including TIME of timers */
+        int enabled = 0;
+        uint64_t lo = 0, hi = 0;
+        if (b->type != PLC_TYPE_TIME && plc_shm_force_get(from->mem, m.from, &enabled, &lo, &hi) == 0 && enabled)
+            plc_shm_force_set(to->mem, m.to, 1, lo, hi);
+        to->before_force[m.to] = from->before_force[m.from];
+        to->is_forced[m.to] = from->is_forced[m.from];
+    }
+    PlcSharedMemory *a = plc_shm_header(from->mem), *b = plc_shm_header(to->mem);
+    b->max_scan_us.store(a->max_scan_us.load());
+    b->overrun_count.store(a->overrun_count.load());
+    b->scan_heartbeat.store(a->scan_heartbeat.load());
+    b->runtime_state.store(a->runtime_state.load());
+    publish(to);
+}
+
+static void take_pending()
+{
+    PlcProgram *next = g_pending.exchange(nullptr);
+    if (next)
+    {
+        switch_program(g_current.load(), next);
+        g_current.store(next);
+    }
+}
 
 static void scan_loop()
 {
-    const uint64_t cycle_ns = 10000000ULL; /* fixed 10 ms scan period */
     uint64_t next_ns = now_ns();
 
-    while (g_running)
+    while (g_running.load())
     {
-        if (g_paused)
+        take_pending();
+        PlcProgram *p = g_current.load();
+        PlcSharedMemory *h = plc_shm_header(p->mem);
+
+        if (g_paused.load())
         {
-            plc_shm_set_state(PLC_STATE_PAUSED); /* plc_scan_pause() waits for this */
-#if defined(_WIN32)
-            Sleep(1);
-#else
-            usleep(500);
-#endif
+            h->runtime_state.store(PLC_STATE_PAUSED);
+            g_pause_ack.store(true);
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
             next_ns = now_ns();
             continue;
         }
 
-        IecBundle *b = plc_iec_current();
-        if (!b || !b->descriptors)
-        {
-            usleep(1000);
-            continue;
-        }
-
+        const uint64_t cycle_ns = p->iec.cycle_ns;
         uint64_t start = now_ns();
-        int64_t jitter_us = (int64_t)((int64_t)start - (int64_t)next_ns) / 1000;
+        h->runtime_state.store(PLC_STATE_RUN);
+        h->last_jitter_us.store((int32_t)(((int64_t)start - (int64_t)next_ns) / 1000));
 
-        PlcSharedMemory *h = plc_shm_header();
-        atomic_store_explicit(&h->last_jitter_us, (int32_t)jitter_us, memory_order_relaxed);
-        atomic_store_explicit(&h->target_cycle_us, (uint32_t)(cycle_ns / 1000ULL),
-                              memory_order_relaxed);
+        drain_commands(p);
+        for (uint32_t i = 0; i < p->iec.descriptor_count; ++i)
+            apply_force_one(p, i);
 
-        drain_commands(b);
-
-        /* Apply force before logic */
-        for (uint32_t i = 0; i < b->descriptor_count; ++i)
-        {
-            apply_force_one(i, &b->descriptors[i]);
-        }
-
-        /* Timers (TON, TOF, TP) read this clock. Same layout as MatIEC IEC_TIME. */
+        /* Timers read this clock. Same layout as MatIEC IEC_TIME. */
         struct { long tv_sec; long tv_nsec; } clock_value = {
             (long)(start / 1000000000ULL), (long)(start % 1000000000ULL)};
-        memcpy(b->current_time, &clock_value, sizeof(clock_value));
+        memcpy(p->iec.current_time, &clock_value, sizeof(clock_value));
 
-        b->config_run(g_tick++);
+        p->iec.config_run(g_tick++);
 
-        /* Re-apply force after logic */
-        for (uint32_t i = 0; i < b->descriptor_count; ++i)
-        {
-            apply_force_one(i, &b->descriptors[i]);
-        }
-
-        /* Publish outputs (seqlock) */
-        plc_shm_output_begin();
-        for (uint32_t i = 0; i < b->descriptor_count; ++i)
-        {
-            publish_one(&b->descriptors[i]);
-        }
-        plc_shm_output_end();
+        for (uint32_t i = 0; i < p->iec.descriptor_count; ++i)
+            apply_force_one(p, i);
+        publish(p);
 
         uint64_t end = now_ns();
-        plc_shm_update_scan_time(end - start, cycle_ns);
-        plc_shm_heartbeat();
+        uint32_t us = (uint32_t)((end - start) / 1000ULL);
+        h->last_scan_us.store(us);
+        if (us > h->max_scan_us.load())
+            h->max_scan_us.store(us);
+        if (end - start > cycle_ns)
+            h->overrun_count.fetch_add(1);
+        h->scan_heartbeat.fetch_add(1);
 
         next_ns += cycle_ns;
         if (end > next_ns)
@@ -286,12 +227,10 @@ static void scan_loop()
         uint64_t now = now_ns();
         if (next_ns > now)
         {
-            uint64_t delta = next_ns - now;
             static mach_timebase_info_data_t tb = {0, 0};
             if (tb.denom == 0)
                 mach_timebase_info(&tb);
-            uint64_t abs_ticks = mach_absolute_time() + (delta * tb.denom) / tb.numer;
-            mach_wait_until(abs_ticks);
+            mach_wait_until(mach_absolute_time() + ((next_ns - now) * tb.denom) / tb.numer);
         }
 #else
         struct timespec ts = {
@@ -385,12 +324,6 @@ static int mlock_module(const void *address)
 static int mlock_module(const void *) { return -1; }
 #endif
 
-/* The exchange buffer and the user program (code and variables). Locked from
- * the Node thread before the scan thread starts. */
-static volatile int g_mem_flags = 0; /* 16: shm, 32: program */
-static void *g_locked_shm = nullptr;
-static size_t g_locked_shm_size = 0;
-
 static void rt_setup()
 {
 #if defined(__linux__) || defined(__APPLE__)
@@ -448,140 +381,157 @@ static void *thread_entry(void *)
 }
 #endif
 
-extern "C"
+/* ---------- Control (Node thread) ---------- */
+
+static void lock_memory(PlcProgram *p)
 {
-
-    int plc_scan_start()
-    {
-        if (g_running || g_thread_started)
-            return 0;
-        g_running = true;
-        g_paused = false;
-        g_tick = 0;
-        plc_shm_set_state(PLC_STATE_RUN);
-
-        /* Call IEC init before first cycle. */
-        IecBundle *b = plc_iec_current();
-        if (b && b->config_init)
-            b->config_init();
-        if (b && b->variables_init)
-            b->variables_init();
-        g_mem_flags &= ~32;
+    int flags = 0;
 #if defined(__linux__) || defined(__APPLE__)
-        /* Old libraries stay locked: they are never unloaded and are a few KB. */
-        if (b && b->config_run && mlock_module((const void *)b->config_run) == 0)
-            g_mem_flags |= 32;
+    if (mlock(p->mem, p->iec.shm_required_size) == 0)
+        flags |= 16;
+    if (mlock_module((const void *)p->iec.config_run) == 0)
+        flags |= 32;
 #endif
-        free(g_before_force);
-        free(g_is_forced);
-        size_t count = b ? b->descriptor_count : 0;
-        g_before_force = (uint64_t *)calloc(count, sizeof(uint64_t));
-        g_is_forced = (uint8_t *)calloc(count, 1);
-        if (count && (!g_before_force || !g_is_forced))
-        {
-            g_running = false;
-            return -1;
-        }
+    g_mem_flags.store(flags);
+}
 
-#if defined(_WIN32)
-        g_thread = CreateThread(nullptr, 0, thread_entry, nullptr, 0, nullptr);
-        if (!g_thread)
-        {
-            g_running = false;
-            return -1;
-        }
-        SetThreadPriority(g_thread, THREAD_PRIORITY_HIGHEST);
-#else
-        pthread_attr_t attr;
-        int have = (pthread_attr_init(&attr) == 0);
-        if (have)
-            pthread_attr_setstacksize(&attr, PLC_SCAN_STACK_SIZE);
-        int rc = pthread_create(&g_thread, have ? &attr : nullptr, thread_entry, nullptr);
-        if (have)
-            pthread_attr_destroy(&attr);
-        if (rc != 0)
-        {
-            g_running = false;
-            return -1;
-        }
+static void release_program(PlcProgram *p)
+{
+#if defined(__linux__) || defined(__APPLE__)
+    if (p)
+        munlock(p->mem, p->iec.shm_required_size);
 #endif
-        g_thread_started = true;
-        return 0;
-    }
+    plc_program_free(p);
+}
 
-    int plc_scan_pause()
+PlcProgram *plc_scan_program() { return g_current.load(); }
+
+void plc_scan_open(PlcProgram *p)
+{
+    plc_scan_close();
+    lock_memory(p);
+    g_current.store(p);
+}
+
+void plc_scan_close()
+{
+    plc_scan_stop();
+    release_program(g_current.exchange(nullptr));
+    g_mem_flags.store(0);
+}
+
+/* The old program keeps scanning until the new one takes over between scans.
+ * On failure the caller still owns `next` and nothing has changed. */
+bool plc_scan_replace(PlcProgram *next, std::string &error)
+{
+    PlcProgram *old = g_current.load();
+    if (!old)
     {
-        if (!g_thread_started)
-            return 0;
-        g_paused = true;
+        error = "PLC not opened";
+        return false;
+    }
+    if (old->iec.config_run == next->iec.config_run)
+    {
+        error = "this library is already running";
+        return false;
+    }
+    plc_program_plan_migration(old, next);
+    lock_memory(next);
+
+    if (!g_thread_started)
+    {
+        switch_program(old, next);
+        g_current.store(next);
+    }
+    else
+    {
+        g_pending.store(next);
         uint64_t t0 = now_ns();
-        while (now_ns() - t0 < 5000000000ULL)
+        while (g_current.load() != next)
         {
-            if (plc_shm_get_state() == PLC_STATE_PAUSED)
-                return 1;
-#if defined(_WIN32)
-            Sleep(0);
-#else
-            sched_yield();
-#endif
+            PlcProgram *expected = next;
+            if (now_ns() - t0 > 5000000000ULL && g_pending.compare_exchange_strong(expected, nullptr))
+            {
+                lock_memory(old);
+                error = "scan thread did not reach the end of a scan within 5 s";
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
-        g_paused = false;
+    }
+    release_program(old);
+    return true;
+}
+
+int plc_scan_start()
+{
+    if (g_running.load() || g_thread_started || !g_current.load())
         return 0;
-    }
-
-    void plc_scan_resume()
-    {
-        g_paused = false;
-        plc_shm_set_state(PLC_STATE_RUN);
-    }
-
-    void plc_scan_stop()
-    {
-        if (!g_running)
-            return;
-        g_running = false;
-        g_paused = false;
+    g_running.store(true);
+    g_paused.store(false);
+    g_tick = 0;
+    g_rt_flags.store(0);
 #if defined(_WIN32)
-        if (g_thread)
-        {
-            WaitForSingleObject(g_thread, INFINITE);
-            CloseHandle(g_thread);
-            g_thread = nullptr;
-        }
-#else
-        if (g_thread_started)
-            pthread_join(g_thread, nullptr);
-#endif
-        g_thread_started = false;
-        plc_shm_set_state(PLC_STATE_STOPPED);
-    }
-
-    int plc_scan_is_running() { return g_running && g_thread_started; }
-    int plc_rt_status() { return g_rt_flags | g_mem_flags; }
-
-    void plc_rt_lock_shm(void *addr, size_t size)
+    g_thread = CreateThread(nullptr, 0, thread_entry, nullptr, 0, nullptr);
+    if (!g_thread)
     {
-#if defined(__linux__) || defined(__APPLE__)
-        if (mlock(addr, size) == 0)
-        {
-            g_locked_shm = addr;
-            g_locked_shm_size = size;
-            g_mem_flags |= 16;
-        }
+        g_running.store(false);
+        return -1;
+    }
+    SetThreadPriority(g_thread, THREAD_PRIORITY_HIGHEST);
 #else
-        (void)addr;
-        (void)size;
-#endif
-    }
-
-    void plc_rt_unlock_shm()
+    pthread_attr_t attr;
+    int have = (pthread_attr_init(&attr) == 0);
+    if (have)
+        pthread_attr_setstacksize(&attr, PLC_SCAN_STACK_SIZE);
+    int rc = pthread_create(&g_thread, have ? &attr : nullptr, thread_entry, nullptr);
+    if (have)
+        pthread_attr_destroy(&attr);
+    if (rc != 0)
     {
-#if defined(__linux__) || defined(__APPLE__)
-        if (g_locked_shm)
-            munlock(g_locked_shm, g_locked_shm_size);
-#endif
-        g_locked_shm = nullptr;
-        g_mem_flags &= ~16;
+        g_running.store(false);
+        return -1;
     }
+#endif
+    g_thread_started = true;
+    return 0;
+}
 
-} // extern "C"
+int plc_scan_pause()
+{
+    if (!g_thread_started)
+        return 0;
+    g_pause_ack.store(false);
+    g_paused.store(true);
+    uint64_t t0 = now_ns();
+    while (now_ns() - t0 < 5000000000ULL)
+    {
+        if (g_pause_ack.load())
+            return 1;
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    g_paused.store(false);
+    return 0;
+}
+
+void plc_scan_resume() { g_paused.store(false); }
+
+void plc_scan_stop()
+{
+    if (!g_thread_started)
+        return;
+    g_running.store(false);
+    g_paused.store(false);
+#if defined(_WIN32)
+    WaitForSingleObject(g_thread, INFINITE);
+    CloseHandle(g_thread);
+    g_thread = nullptr;
+#else
+    pthread_join(g_thread, nullptr);
+#endif
+    g_thread_started = false;
+    plc_shm_header(g_current.load()->mem)->runtime_state.store(PLC_STATE_STOPPED);
+}
+
+int plc_scan_is_running() { return g_running.load() && g_thread_started; }
+int plc_rt_status() { return g_rt_flags.load() | g_mem_flags.load(); }

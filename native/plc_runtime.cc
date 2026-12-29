@@ -1,126 +1,55 @@
 #include <napi.h>
 #include "plc_shm_internal.h"
 #include "plc_iec_bundle.h"
+#include "plc_scan.h"
 #include "plc_value.h"
-#include <cstring>
 #include <cstdio>
-#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
 static_assert(sizeof(PlcVariableDescriptor) == 64, "PlcVariableDescriptor ABI mismatch");
 
-extern "C" {
-    int  plc_iec_load(const char *path);
-    int  plc_scan_start();
-    int  plc_scan_pause();
-    void plc_scan_resume();
-    void plc_scan_stop();
-    int  plc_scan_is_running();
-    int  plc_rt_status();
-    void plc_rt_lock_shm(void *addr, size_t size);
-    void plc_rt_unlock_shm();
-    void plc_shm_destroy();
-}
-
-static uint8_t *g_shm = nullptr;
-static uint32_t g_shm_size = 0;
-static const PlcVariableDescriptor *g_descs = nullptr;
-static uint32_t g_desc_count = 0;
 static std::vector<uint8_t> g_scratch;
 
-static void ensure_scratch(uint32_t size) {
-    if (g_scratch.size() < size) g_scratch.resize(size);
-}
-
-static uint32_t find_descriptor_by_path(const std::string &name) {
-    for (uint32_t i = 0; i < g_desc_count; ++i) {
-        if (g_descs[i].path && name == g_descs[i].path) return i;
+/* Returns false (and throws) on a bad argument or a library that cannot load. */
+static PlcProgram *load_argument(const Napi::CallbackInfo &info) {
+    Napi::Env env = info.Env();
+    if (info.Length() < 1 || !info[0].IsString()) {
+        Napi::Error::New(env, "expected a library path").ThrowAsJavaScriptException();
+        return nullptr;
     }
-    return UINT32_MAX;
+    std::string error;
+    PlcProgram *p = plc_program_load(std::string(info[0].As<Napi::String>()).c_str(), error);
+    if (!p) Napi::Error::New(env, error).ThrowAsJavaScriptException();
+    return p;
 }
 
 Napi::Value Open(const Napi::CallbackInfo &info) {
+    PlcProgram *p = load_argument(info);
+    if (p) plc_scan_open(p);
+    return info.Env().Undefined();
+}
+
+Napi::Value Update(const Napi::CallbackInfo &info) {
     Napi::Env env = info.Env();
-
-    if (info.Length() < 1 || !info[0].IsString()) {
-        Napi::Error::New(env, "open(path): expected string argument").ThrowAsJavaScriptException();
+    PlcProgram *p = load_argument(info);
+    if (!p) return env.Undefined();
+    std::string error;
+    if (!plc_scan_replace(p, error)) {
+        plc_program_free(p);
+        Napi::Error::New(env, error).ThrowAsJavaScriptException();
         return env.Undefined();
     }
-
-    if (g_shm) {
-        plc_scan_stop();
-        plc_shm_destroy();
-        plc_rt_unlock_shm();
-        free(g_shm);
-        g_shm = nullptr;
-        g_shm_size = 0;
-        g_descs = nullptr;
-        g_desc_count = 0;
-    }
-
-    std::string path = info[0].As<Napi::String>();
-
-    int rc = plc_iec_load(path.c_str());
-    if (rc != 0) {
-        Napi::Error::New(env, "plc_iec_load failed, code=" + std::to_string(rc)).ThrowAsJavaScriptException();
-        return env.Undefined();
-    }
-
-    IecBundle *b = plc_iec_current();
-    if (!b || !b->descriptors || b->descriptor_count == 0) {
-        Napi::Error::New(env, "plc_iec_current() returned null or empty descriptor table").ThrowAsJavaScriptException();
-        return env.Undefined();
-    }
-
-    g_descs = b->descriptors;
-    g_desc_count = b->descriptor_count;
-    g_shm_size = b->shm_required_size;
-
-    if (g_shm_size < PLC_SHM_HEADER_SIZE) {
-        Napi::Error::New(env, "plc_shm_required_size too small: " + std::to_string(g_shm_size)).ThrowAsJavaScriptException();
-        g_descs = nullptr;
-        g_desc_count = 0;
-        g_shm_size = 0;
-        return env.Undefined();
-    }
-
-    g_shm = (uint8_t *)calloc(1, g_shm_size);
-    if (!g_shm) {
-        Napi::Error::New(env, "calloc failed for shm size " + std::to_string(g_shm_size)).ThrowAsJavaScriptException();
-        g_descs = nullptr;
-        g_desc_count = 0;
-        g_shm_size = 0;
-        return env.Undefined();
-    }
-
-    if (plc_shm_create(g_shm, g_shm_size, g_desc_count, b->generation,
-                       b->force_table_offset, 32,
-                       b->cmd_ring_offset, b->cmd_ring_capacity) != 0) {
-        Napi::Error::New(env, "plc_shm_create failed").ThrowAsJavaScriptException();
-        plc_rt_unlock_shm();
-        free(g_shm);
-        g_shm = nullptr;
-        g_descs = nullptr;
-        g_desc_count = 0;
-        g_shm_size = 0;
-        return env.Undefined();
-    }
-
-    plc_rt_lock_shm(g_shm, g_shm_size);
-    ensure_scratch(g_shm_size);
-    return env.Undefined();
+    Napi::Object result = Napi::Object::New(env);
+    result.Set("restored", Napi::Number::New(env, (double)p->migration.size()));
+    result.Set("skipped", Napi::Number::New(env, p->skipped));
+    return result;
 }
 
 Napi::Value Close(const Napi::CallbackInfo &info) {
-    Napi::Env env = info.Env();
-    plc_scan_stop();
-    plc_shm_destroy();
-    if (g_shm) { plc_rt_unlock_shm(); free(g_shm); g_shm = nullptr; }
-    g_descs = nullptr;
-    g_desc_count = 0;
-    g_shm_size = 0;
-    return env.Undefined();
+    plc_scan_close();
+    return info.Env().Undefined();
 }
 
 Napi::Value Start(const Napi::CallbackInfo &info) {
@@ -151,11 +80,11 @@ Napi::Value RtStatus(const Napi::CallbackInfo &info) {
 
 Napi::Value ReadOutputs(const Napi::CallbackInfo &info) {
     Napi::Env env = info.Env();
-    if (!g_shm || !g_descs) return env.Null();
+    PlcProgram *p = plc_scan_program();
+    if (!p) return env.Null();
 
-    ensure_scratch(g_shm_size);
-    if (plc_shm_output_read_all(g_scratch.data(),
-                                plc_shm_header()->force_table_offset - PLC_SHM_HEADER_SIZE) != 0) {
+    if (g_scratch.size() < p->iec.shm_required_size) g_scratch.resize(p->iec.shm_required_size);
+    if (plc_shm_output_read(p->mem, g_scratch.data(), p->iec.force_table_offset) != 0) {
         Napi::Error::New(env, "output image torn; retry").ThrowAsJavaScriptException();
         return env.Undefined();
     }
@@ -163,28 +92,23 @@ Napi::Value ReadOutputs(const Napi::CallbackInfo &info) {
     Napi::Object result = Napi::Object::New(env);
     uint8_t *img = g_scratch.data(); /* offsets include the header */
 
-    for (uint32_t i = 0; i < g_desc_count; ++i) {
-        const PlcVariableDescriptor *d = &g_descs[i];
+    for (uint32_t i = 0; i < p->iec.descriptor_count; ++i) {
+        const PlcVariableDescriptor *d = &p->iec.descriptors[i];
         if (!d->path) continue;
         Napi::Value v;
         if (d->type == PLC_TYPE_TIME) {
-            int64_t sec = (int64_t)atomic_load_explicit((_Atomic uint64_t *)(img + d->output_sec_offset), memory_order_relaxed);
-            int64_t nsec = (int64_t)atomic_load_explicit((_Atomic uint64_t *)(img + d->output_nsec_offset), memory_order_relaxed);
+            int64_t sec = 0, nsec = 0;
+            memcpy(&sec, img + d->output_sec_offset, 8);
+            memcpy(&nsec, img + d->output_nsec_offset, 8);
             char buf[64];
             snprintf(buf, sizeof(buf), "%lld.%09lld", (long long)sec, (long long)nsec);
             v = Napi::String::New(env, buf);
         } else if (d->type == PLC_TYPE_BOOL) {
             v = Napi::Boolean::New(env,
-                atomic_load_explicit((_Atomic uint8_t *)(img + d->output_offset), memory_order_relaxed) != 0);
+                img[d->output_offset] != 0);
         } else {
             uint64_t raw = 0;
-            switch (d->value_size) {
-                case 1: raw = atomic_load_explicit((_Atomic uint8_t *)(img + d->output_offset), memory_order_relaxed); break;
-                case 2: raw = atomic_load_explicit((_Atomic uint16_t *)(img + d->output_offset), memory_order_relaxed); break;
-                case 4: raw = atomic_load_explicit((_Atomic uint32_t *)(img + d->output_offset), memory_order_relaxed); break;
-                case 8: raw = atomic_load_explicit((_Atomic uint64_t *)(img + d->output_offset), memory_order_relaxed); break;
-                default: break;
-            }
+            memcpy(&raw, img + d->output_offset, d->value_size <= 8 ? d->value_size : 8);
             v = Napi::Number::New(env, plc_decode_value(d, &raw));
         }
         result.Set(d->path, v);
@@ -194,7 +118,8 @@ Napi::Value ReadOutputs(const Napi::CallbackInfo &info) {
 
 Napi::Value WriteVariables(const Napi::CallbackInfo &info) {
     Napi::Env env = info.Env();
-    if (!g_shm || !g_descs) {
+    PlcProgram *p = plc_scan_program();
+    if (!p) {
         Napi::Error::New(env, "PLC not opened").ThrowAsJavaScriptException();
         return env.Undefined();
     }
@@ -209,10 +134,11 @@ Napi::Value WriteVariables(const Napi::CallbackInfo &info) {
 
     for (uint32_t k = 0; k < keys.Length(); ++k) {
         std::string name = keys.Get(k).As<Napi::String>();
-        uint32_t idx = find_descriptor_by_path(name);
-        if (idx == UINT32_MAX) continue;
+        auto found = p->by_path.find(name);
+        if (found == p->by_path.end()) continue;
+        uint32_t idx = found->second;
 
-        const PlcVariableDescriptor *d = &g_descs[idx];
+        const PlcVariableDescriptor *d = &p->iec.descriptors[idx];
         if (d->type == PLC_TYPE_TIME) continue; // TIME is read-only
 
         Napi::Value val = obj.Get(name);
@@ -221,7 +147,7 @@ Napi::Value WriteVariables(const Napi::CallbackInfo &info) {
         lo = plc_encode_value(d, d->type == PLC_TYPE_BOOL
             ? (val.ToBoolean() ? 1 : 0) : val.ToNumber().DoubleValue());
 
-        if (plc_shm_cmd_push(PLC_CMD_WRITE_VAR, idx, lo, hi) == 0) ++queued;
+        if (plc_shm_cmd_push(p->mem, PLC_CMD_WRITE_VAR, idx, lo, hi) == 0) ++queued;
     }
 
     return Napi::Number::New(env, queued);
@@ -229,7 +155,8 @@ Napi::Value WriteVariables(const Napi::CallbackInfo &info) {
 
 Napi::Value SetForce(const Napi::CallbackInfo &info) {
     Napi::Env env = info.Env();
-    if (!g_shm || !g_descs) {
+    PlcProgram *p = plc_scan_program();
+    if (!p) {
         Napi::Error::New(env, "PLC not opened").ThrowAsJavaScriptException();
         return env.Undefined();
     }
@@ -241,13 +168,14 @@ Napi::Value SetForce(const Napi::CallbackInfo &info) {
     std::string name = info[0].As<Napi::String>();
     bool enabled = info[1].ToBoolean();
 
-    uint32_t idx = find_descriptor_by_path(name);
-    if (idx == UINT32_MAX) {
+    auto found = p->by_path.find(name);
+    if (found == p->by_path.end()) {
         Napi::Error::New(env, "variable not found: " + name).ThrowAsJavaScriptException();
         return env.Undefined();
     }
 
-    const PlcVariableDescriptor *d = &g_descs[idx];
+    uint32_t idx = found->second;
+    const PlcVariableDescriptor *d = &p->iec.descriptors[idx];
     if (d->type == PLC_TYPE_TIME) {
         Napi::Error::New(env, "TIME variables cannot be forced").ThrowAsJavaScriptException();
         return env.Undefined();
@@ -259,34 +187,36 @@ Napi::Value SetForce(const Napi::CallbackInfo &info) {
             ? (info[2].ToBoolean() ? 1 : 0) : info[2].ToNumber().DoubleValue());
     }
 
-    plc_shm_force_set(idx, enabled ? 1 : 0, lo, hi);
+    plc_shm_force_set(p->mem, idx, enabled ? 1 : 0, lo, hi);
     return env.Undefined();
 }
 
 Napi::Value ReadDiag(const Napi::CallbackInfo &info) {
     Napi::Env env = info.Env();
-    PlcSharedMemory *h = plc_shm_header();
-    if (!h) return env.Null();
+    PlcProgram *p = plc_scan_program();
+    if (!p) return env.Null();
+    PlcSharedMemory *h = plc_shm_header(p->mem);
 
     Napi::Object o = Napi::Object::New(env);
-    o.Set("lastScanUs",   atomic_load_explicit(&h->last_scan_us, memory_order_relaxed));
-    o.Set("maxScanUs",    atomic_load_explicit(&h->max_scan_us, memory_order_relaxed));
-    o.Set("overrunCount", atomic_load_explicit(&h->overrun_count, memory_order_relaxed));
-    o.Set("targetCycleUs",atomic_load_explicit(&h->target_cycle_us, memory_order_relaxed));
-    o.Set("lastJitterUs", atomic_load_explicit(&h->last_jitter_us, memory_order_relaxed));
-    o.Set("outSeq",       atomic_load_explicit(&h->out_seq, memory_order_relaxed));
-    o.Set("state",        atomic_load_explicit(&h->runtime_state, memory_order_relaxed));
-    o.Set("heartbeat",    (double)atomic_load_explicit(&h->scan_heartbeat, memory_order_acquire));
+    o.Set("lastScanUs",   h->last_scan_us.load());
+    o.Set("maxScanUs",    h->max_scan_us.load());
+    o.Set("overrunCount", h->overrun_count.load());
+    o.Set("targetCycleUs",h->target_cycle_us.load());
+    o.Set("lastJitterUs", h->last_jitter_us.load());
+    o.Set("outSeq",       h->out_seq.load());
+    o.Set("state",        h->runtime_state.load());
+    o.Set("heartbeat",    (double)h->scan_heartbeat.load());
     return o;
 }
 
 Napi::Value ResetDiag(const Napi::CallbackInfo &info) {
     Napi::Env env = info.Env();
-    if (!g_shm) {
+    PlcProgram *p = plc_scan_program();
+    if (!p) {
         Napi::Error::New(env, "PLC not opened").ThrowAsJavaScriptException();
         return env.Undefined();
     }
-    if (plc_shm_cmd_push(PLC_CMD_RESET_DIAG, 0, 0, 0) != 0) {
+    if (plc_shm_cmd_push(p->mem, PLC_CMD_RESET_DIAG, 0, 0, 0) != 0) {
         Napi::Error::New(env, "command ring is full").ThrowAsJavaScriptException();
         return env.Undefined();
     }
@@ -295,6 +225,7 @@ Napi::Value ResetDiag(const Napi::CallbackInfo &info) {
 
 Napi::Object Init(Napi::Env env, Napi::Object exports) {
     exports.Set("open",           Napi::Function::New(env, Open));
+    exports.Set("update",         Napi::Function::New(env, Update));
     exports.Set("close",          Napi::Function::New(env, Close));
     exports.Set("start",          Napi::Function::New(env, Start));
     exports.Set("stop",           Napi::Function::New(env, Stop));

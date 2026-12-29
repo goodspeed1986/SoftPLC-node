@@ -293,35 +293,6 @@ class SoftPlcEngine {
         return retain;
     }
 
-    _restoreState(newPlc, newMeta, oldMeta, snapshot) {
-        if (!snapshot) return { restored: 0, skipped: 0 };
-        const oldByPath = new Map();
-        for (const e of oldMeta.variableRegistry) {
-            oldByPath.set(e.fullPath, e);
-        }
-        const toWrite = {};
-        let restored = 0;
-        let skipped = 0;
-        for (const e of newMeta.variableRegistry) {
-            const old = oldByPath.get(e.fullPath);
-            if (!old || old.iecType !== e.iecType || e.readOnly) {
-                skipped++;
-                continue;
-            }
-            const value = snapshot[old.fullPath] ?? snapshot[old.name];
-            if (value === undefined) {
-                skipped++;
-                continue;
-            }
-            toWrite[e.fullPath] = value;
-            restored++;
-        }
-        if (Object.keys(toWrite).length > 0) {
-            newPlc.writeVariables(toWrite);
-        }
-        return { restored, skipped };
-    }
-
     start(projectDir) {
         if (this.isRunning || this.plc) {
             throw new Error('SoftPLC уже запущен или находится в процессе остановки');
@@ -340,7 +311,9 @@ class SoftPlcEngine {
                 if (v !== undefined) retainedValues[entry.fullPath] = v;
             }
             if (Object.keys(retainedValues).length > 0) {
-                plc.writeVariables(retainedValues);
+                const writable = Object.keys(retainedValues).length;
+                const lost = writable - plc.writeVariables(retainedValues);
+                if (lost > 0) console.warn(`[Retain] Не восстановлено значений: ${lost}`);
                 console.log('[Retain] Восстановлены энергонезависимые переменные:', retainedValues);
             }
 
@@ -378,115 +351,26 @@ class SoftPlcEngine {
     }
 
     /**
-     * Online Change с остановкой native scan-потока.
-     * Пересоздаёт shm под новую раскладку, переносит скалярные IEC VAR по
-     * fullPath + iecType через writeVariables до start().
+     * Online Change. The old program keeps scanning while the new one is
+     * compiled and loaded; the native runtime switches between two scans and
+     * copies variables (including TIME and Force) with the same path and type.
+     * On any error the old program simply keeps running.
      */
     onlineUpdate(projectDir) {
         if (!this.isRunning) {
             this.start(projectDir);
             return { mode: 'cold_start' };
         }
-
-        const { outLibPath: newLibPath, meta: newMeta } = this.compileProject(projectDir, this.meta);
-
-        this._listenerToken++;
-        const oldPlc = this.plc;
-        const oldMeta = this.meta;
-        const oldLibPath = this.libPath;
-        let snapshot = null;
-        let oldStopped = false;
-        let newPlc = null;
-
-        try {
-            if (!oldPlc || !oldPlc.isRunning()) {
-                throw new Error('Состояние Node.js и native PLC runtime рассинхронизировано');
-            }
-            if (oldPlc.pause() !== 1) {
-                throw new Error('Не удалось подтвердить паузу PLC scan-потока за 5 секунд');
-            }
-            this.isPaused = true;
-            snapshot = oldPlc.readOutputs();
-
-            oldPlc.stop();
-            oldStopped = true;
-            oldPlc.close();
-
-            newPlc = new Plc();
-            newPlc.open(newLibPath);
-
-            const migration = this._restoreState(newPlc, newMeta, oldMeta, snapshot);
-
-            newPlc.start();
-            if (!newPlc.isRunning()) {
-                throw new Error('Новая native PLC thread не запустилась');
-            }
-
-            this.plc = newPlc;
-            this.meta = newMeta;
-            this.libPath = newLibPath;
-            this.isRunning = true;
-            this.isPaused = false;
-
-            const listenerToken = ++this._listenerToken;
-            this._startListenerLoop(listenerToken, newPlc);
-
-            return {
-                mode: 'state_restored',
-                restoredVariables: migration.restored,
-                skippedVariables: migration.skipped,
-                stateScope: 'scalar_variables_from_VARIABLES.csv'
-            };
-        } catch (updateError) {
-            if (!oldStopped) {
-                try { oldPlc.resume(); } catch (_) {}
-                this.isRunning = true;
-                this.isPaused = false;
-                const listenerToken = ++this._listenerToken;
-                this._startListenerLoop(listenerToken, oldPlc);
-                if (newPlc) {
-                    try { newPlc.stop(); } catch (_) {}
-                    try { newPlc.close(); } catch (_) {}
-                }
-                throw updateError;
-            }
-
-            try {
-                if (newPlc) {
-                    try { newPlc.stop(); } catch (_) {}
-                    try { newPlc.close(); } catch (_) {}
-                }
-                const rollbackPlc = new Plc();
-                rollbackPlc.open(oldLibPath);
-                this._restoreState(rollbackPlc, oldMeta, oldMeta, snapshot);
-                rollbackPlc.start();
-                if (!rollbackPlc.isRunning()) {
-                    throw new Error('Rollback library загружена, но PLC thread не запустился');
-                }
-
-                this.plc = rollbackPlc;
-                this.meta = oldMeta;
-                this.libPath = oldLibPath;
-                this.isRunning = true;
-                this.isPaused = false;
-                const listenerToken = ++this._listenerToken;
-                this._startListenerLoop(listenerToken, rollbackPlc);
-                throw new Error(`Online Change отменён; старая версия восстановлена. Причина: ${updateError.message}`);
-            } catch (rollbackError) {
-                if (rollbackError.message && rollbackError.message.startsWith('Online Change отменён;')) {
-                    throw rollbackError;
-                }
-                this.isRunning = false;
-                this.isPaused = false;
-                this.plc = null;
-                this.meta = null;
-                this.libPath = null;
-                throw new Error(
-                    `Online Change завершился ошибкой: ${updateError.message}. ` +
-                    `Rollback также не удался: ${rollbackError.message}`
-                );
-            }
-        }
+        const { outLibPath, meta } = this.compileProject(projectDir, this.meta);
+        const migration = this.plc.update(outLibPath);
+        this.meta = meta;
+        this.libPath = outLibPath;
+        return {
+            mode: 'hot_switch',
+            restoredVariables: migration.restored,
+            skippedVariables: migration.skipped,
+            stateScope: 'variables_from_VARIABLES.csv'
+        };
     }
 
     writeInputs(obj) {
@@ -494,9 +378,10 @@ class SoftPlcEngine {
         const values = {};
         for (const [name, value] of Object.entries(obj || {})) {
             const variable = resolveVariable(this.meta, name);
-            if (variable) values[variable.fullPath] = value;
+            if (variable && !variable.isTime) values[variable.fullPath] = value;
         }
-        this.plc.writeVariables(values);
+        const lost = Object.keys(values).length - this.plc.writeVariables(values);
+        if (lost > 0) console.warn(`[PLC] Очередь команд переполнена, не записано значений: ${lost}`);
     }
 
     _requireVariable(name) {

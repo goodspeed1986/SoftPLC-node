@@ -1,13 +1,10 @@
 #ifndef PLC_SHM_INTERNAL_H
 #define PLC_SHM_INTERNAL_H
 
+/* C++ <atomic> only: mixing it with <stdatomic.h> does not build before C++23. */
+#include <atomic>
 #include <stdint.h>
-#include <stdatomic.h>
 #include "plc_abi.h"
-
-#ifdef __cplusplus
-extern "C" {
-#endif
 
 #define PLC_STATE_INIT    1U
 #define PLC_STATE_RUN     2U
@@ -17,7 +14,7 @@ extern "C" {
 #define PLC_CMD_WRITE_VAR  1U
 #define PLC_CMD_RESET_DIAG 2U
 
-typedef struct {
+struct PlcSharedMemory {
     uint32_t magic;
     uint32_t abi_version;
     uint32_t header_size;
@@ -25,84 +22,60 @@ typedef struct {
     uint32_t descriptor_count;
     uint32_t generation;
 
-    _Atomic uint32_t out_seq;            /* odd = output image writing */
-    _Atomic uint32_t last_scan_us;
-    _Atomic uint32_t max_scan_us;
-    _Atomic uint32_t overrun_count;
-    _Atomic uint32_t target_cycle_us;
-    _Atomic int32_t  last_jitter_us;
-    _Atomic uint32_t runtime_state;
-    _Atomic uint64_t scan_heartbeat;
+    std::atomic<uint32_t> out_seq;   /* odd = output image is being written */
+    std::atomic<uint32_t> last_scan_us;
+    std::atomic<uint32_t> max_scan_us;
+    std::atomic<uint32_t> overrun_count;
+    std::atomic<uint32_t> target_cycle_us;
+    std::atomic<int32_t>  last_jitter_us;
+    std::atomic<uint32_t> runtime_state;
+    std::atomic<uint64_t> scan_heartbeat;
 
     uint32_t force_table_offset;
-    uint32_t force_entry_size;           /* 32 */
     uint32_t cmd_ring_offset;
     uint32_t cmd_ring_capacity;
-    uint32_t cmd_ring_entry_size;        /* 32 */
-    uint32_t reserved[12];
-} PlcSharedMemory;                       /* 128 bytes, 8-aligned */
+};
+static_assert(sizeof(PlcSharedMemory) <= PLC_SHM_HEADER_SIZE, "header too large");
 
-typedef struct {
-    _Atomic uint64_t seq;        /* odd = update in progress */
-    _Atomic uint32_t flag;       /* 0=off, 1=on */
-    uint32_t         pad;
-    _Atomic uint64_t value_lo;   /* first 8 bytes */
-    _Atomic uint64_t value_hi;   /* next 8 bytes (TIME), else 0 */
-} PlcForceEntry;                 /* 32 bytes */
+struct PlcForceEntry {
+    std::atomic<uint64_t> seq;       /* odd = update in progress */
+    std::atomic<uint32_t> flag;
+    uint32_t pad;
+    std::atomic<uint64_t> value_lo;
+    std::atomic<uint64_t> value_hi;
+};
+static_assert(sizeof(PlcForceEntry) == 32, "force entry must match codegen.js");
 
-typedef struct {
-    _Atomic uint64_t head;       /* consumer (scan) advances */
-    _Atomic uint64_t tail;       /* producer (Node) advances */
+struct PlcCmdRingHeader {
+    std::atomic<uint64_t> head;      /* consumer (scan) */
+    std::atomic<uint64_t> tail;      /* producer (Node) */
     uint32_t capacity;
-    uint32_t entry_size;
-    uint32_t pad[4];
-} PlcCmdRingHeader;              /* 32 bytes */
+    uint32_t pad[3];
+};
+static_assert(sizeof(PlcCmdRingHeader) == 32, "ring header must match codegen.js");
 
-typedef struct {
+struct PlcCmdEntry {
     uint32_t opcode;
     uint32_t desc_index;
     uint64_t value_lo;
     uint64_t value_hi;
     uint64_t pad;
-} PlcCmdEntry;                   /* 32 bytes */
+};
+static_assert(sizeof(PlcCmdEntry) == 32, "command must match codegen.js");
 
-/* Public API shm-модуля (внутренний для N-API модуля) */
-int  plc_shm_create(void *buf, uint32_t size, uint32_t desc_count,
-                    uint32_t generation,
-                    uint32_t force_table_offset, uint32_t force_entry_size,
-                    uint32_t cmd_ring_offset, uint32_t cmd_ring_capacity);
-void plc_shm_destroy(void);
+struct IecBundle;
+void plc_shm_init(uint8_t *mem, const IecBundle &iec);
+static inline PlcSharedMemory *plc_shm_header(uint8_t *mem) { return (PlcSharedMemory *)mem; }
 
-PlcSharedMemory *plc_shm_header(void);
-uint8_t         *plc_shm_base(void);
+void plc_shm_output_begin(uint8_t *mem);
+void plc_shm_output_end(uint8_t *mem);
+/* Copies [header size, end) of the image into dst + header size. 0 on success. */
+int  plc_shm_output_read(uint8_t *mem, uint8_t *dst, uint32_t end);
 
-/* Output publishing (scan thread): seqlock over the whole image */
-void plc_shm_output_begin(void);
-void plc_shm_output_end(void);
+int  plc_shm_cmd_push(uint8_t *mem, uint32_t opcode, uint32_t desc_index, uint64_t lo, uint64_t hi);
+int  plc_shm_cmd_pop(uint8_t *mem, PlcCmdEntry *out);
 
-/* Output reading (Node): retry loop, returns 0 on success */
-int  plc_shm_output_read_all(void *dst, uint32_t size);
-
-/* Command ring */
-int  plc_shm_cmd_push(uint32_t opcode, uint32_t desc_index,
-                      uint64_t value_lo, uint64_t value_hi);
-int  plc_shm_cmd_pop(PlcCmdEntry *out);
-
-/* Force table (seq-protected) */
-void plc_shm_force_set(uint32_t force_index, int enabled,
-                       uint64_t value_lo, uint64_t value_hi);
-int  plc_shm_force_get(uint32_t force_index, int *enabled,
-                       uint64_t *value_lo, uint64_t *value_hi);
-
-/* Diagnostics */
-void     plc_shm_heartbeat(void);
-uint64_t plc_shm_get_heartbeat(void);
-void     plc_shm_update_scan_time(uint64_t elapsed_ns, uint64_t cycle_ns);
-void     plc_shm_set_state(uint32_t state);
-uint32_t plc_shm_get_state(void);
-
-#ifdef __cplusplus
-}
-#endif
+void plc_shm_force_set(uint8_t *mem, uint32_t index, int enabled, uint64_t lo, uint64_t hi);
+int  plc_shm_force_get(uint8_t *mem, uint32_t index, int *enabled, uint64_t *lo, uint64_t *hi);
 
 #endif
