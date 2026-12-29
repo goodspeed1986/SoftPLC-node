@@ -1,5 +1,12 @@
 #include "plc_shm_internal.h"
 #include <string.h>
+#if defined(_WIN32)
+  #include <windows.h>
+  static inline void reader_wait() { Sleep(1); }
+#else
+  #include <unistd.h>
+  static inline void reader_wait() { usleep(50); }
+#endif
 
 #if defined(_MSC_VER)
   #include <intrin.h>
@@ -84,15 +91,18 @@ void plc_shm_output_end(void) {
 
 int plc_shm_output_read_all(void *dst, uint32_t size) {
     PlcSharedMemory *h = hdr();
-    for (int attempt = 0; attempt < 8; ++attempt) {
+    /* Only the reader (Node) waits; the scan thread is never blocked.
+     * The pauses let a publication that is in progress finish. */
+    for (int attempt = 0; attempt < 1000; ++attempt) {
         uint32_t s1 = atomic_load_explicit(&h->out_seq, memory_order_acquire);
-        if (s1 & 1U) { cpu_relax(); continue; }
-        memcpy((uint8_t *)dst + PLC_SHM_HEADER_SIZE, out_image(), size);
-        atomic_thread_fence(memory_order_acquire);
-        uint32_t s2 = atomic_load_explicit(&h->out_seq, memory_order_relaxed);
-        if (s1 == s2) return 0;
+        if (!(s1 & 1U)) {
+            memcpy((uint8_t *)dst + PLC_SHM_HEADER_SIZE, out_image(), size);
+            atomic_thread_fence(memory_order_acquire);
+            if (atomic_load_explicit(&h->out_seq, memory_order_relaxed) == s1) return 0;
+        }
+        reader_wait();
     }
-    return -1;
+    return -1; /* at least 50 ms without a stable image: the scan thread is stuck */
 }
 
 /* ---------- SPSC command ring ---------- */

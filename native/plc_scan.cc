@@ -4,6 +4,7 @@
 #include <ctime>
 #include <cerrno>
 #include <cstdint>
+#include <cstdlib> /* no C++ containers: libc++ <atomic> clashes with <stdatomic.h> */
 #include "plc_iec_bundle.h"
 
 #if defined(_WIN32)
@@ -57,6 +58,11 @@ static uint64_t now_ns()
 #endif
 }
 
+/* Values as they were before Force, restored on Unforce. Sized in
+ * plc_scan_start(), so the scan thread never allocates. */
+static uint64_t *g_before_force = nullptr;
+static uint8_t *g_is_forced = nullptr;
+
 /* ---------- Apply force to IEC variable ---------- */
 
 static void apply_force_one(uint32_t descriptor_index, const PlcVariableDescriptor *d)
@@ -69,6 +75,11 @@ static void apply_force_one(uint32_t descriptor_index, const PlcVariableDescript
         return;
     if (enabled)
     {
+        if (!g_is_forced[descriptor_index])
+        {
+            memcpy(&g_before_force[descriptor_index], d->iec_value, d->value_size);
+            g_is_forced[descriptor_index] = 1;
+        }
         if (d->iec_flags)
             *d->iec_flags |= PLC_IEC_FLAG_FORCE;
         if (d->type == PLC_TYPE_BOOL)
@@ -82,6 +93,12 @@ static void apply_force_one(uint32_t descriptor_index, const PlcVariableDescript
     }
     else
     {
+        if (g_is_forced[descriptor_index])
+        {
+            /* If the program computes this variable, it overwrites it anyway. */
+            memcpy(d->iec_value, &g_before_force[descriptor_index], d->value_size);
+            g_is_forced[descriptor_index] = 0;
+        }
         if (d->iec_flags)
             *d->iec_flags &= (uint8_t)~PLC_IEC_FLAG_FORCE;
     }
@@ -450,6 +467,16 @@ extern "C"
             b->config_init();
         if (b && b->variables_init)
             b->variables_init();
+        free(g_before_force);
+        free(g_is_forced);
+        size_t count = b ? b->descriptor_count : 0;
+        g_before_force = (uint64_t *)calloc(count, sizeof(uint64_t));
+        g_is_forced = (uint8_t *)calloc(count, 1);
+        if (count && (!g_before_force || !g_is_forced))
+        {
+            g_running = false;
+            return -1;
+        }
 
 #if defined(_WIN32)
         g_thread = CreateThread(nullptr, 0, thread_entry, nullptr, 0, nullptr);

@@ -7,7 +7,7 @@ Release/obj.target/plc_runtime/plc_runtime.o: ../plc_runtime.cc \
   /Users/goodspeed1986/Library/Caches/node-gyp/18.20.8/include/node/node_api_types.h \
   ../node_modules/node-addon-api/napi-inl.h \
   ../node_modules/node-addon-api/napi-inl.deprecated.h \
-  ../plc_shm_internal.h ../plc_abi.h ../plc_iec_bundle.h
+  ../plc_shm_internal.h ../plc_abi.h ../plc_iec_bundle.h ../plc_value.h
 ../plc_runtime.cc:
 ../node_modules/node-addon-api/napi.h:
 /Users/goodspeed1986/Library/Caches/node-gyp/18.20.8/include/node/node_api.h:
@@ -19,3 +19,4 @@ Release/obj.target/plc_runtime/plc_runtime.o: ../plc_runtime.cc \
 ../plc_shm_internal.h:
 ../plc_abi.h:
 ../plc_iec_bundle.h:
+../plc_value.h:

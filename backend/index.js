@@ -6,6 +6,7 @@ const { bundleStProject, formatCompilerErrors } = require('./bundler');
 const { parseVariablesCsv, generateCRuntime } = require('./codegen');
 const { RetainManager } = require('./retain');
 const { Plc } = require('../native');
+const { resolveVariable } = require('./var-names');
 
 /**
  * Определяет платформенный ключ тулчейна:
@@ -489,17 +490,33 @@ class SoftPlcEngine {
     }
 
     writeInputs(obj) {
-        if (this.plc) this.plc.writeVariables(obj);
+        if (!this.plc) return;
+        const values = {};
+        for (const [name, value] of Object.entries(obj || {})) {
+            const variable = resolveVariable(this.meta, name);
+            if (variable) values[variable.fullPath] = value;
+        }
+        this.plc.writeVariables(values);
+    }
+
+    _requireVariable(name) {
+        if (!this.plc) throw new Error('PLC не запущен');
+        const variable = resolveVariable(this.meta, name);
+        if (!variable) throw new Error(`Переменная не найдена: ${name}`);
+        if (variable.isTime) throw new Error('Запись и Force для TIME не поддерживаются');
+        return variable;
     }
 
     setForce(name, value, enabled = true) {
-        if (!this.plc) throw new Error('PLC не запущен');
-        this.plc.setForce(name, enabled, value);
+        const variable = this._requireVariable(name);
+        this.plc.setForce(variable.fullPath, enabled, value);
     }
 
     writeVariable(name, value) {
-        if (!this.plc) throw new Error('PLC не запущен');
-        this.plc.writeVariables({ [name]: value });
+        const variable = this._requireVariable(name);
+        if (this.plc.writeVariables({ [variable.fullPath]: value }) !== 1) {
+            throw new Error('Команда записи не принята: очередь переполнена');
+        }
     }
 
     readOutputs(names) {

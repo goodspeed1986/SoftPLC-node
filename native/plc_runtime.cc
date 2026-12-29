@@ -1,6 +1,7 @@
 #include <napi.h>
 #include "plc_shm_internal.h"
 #include "plc_iec_bundle.h"
+#include "plc_value.h"
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
@@ -172,13 +173,15 @@ Napi::Value ReadOutputs(const Napi::CallbackInfo &info) {
             v = Napi::Boolean::New(env,
                 atomic_load_explicit((_Atomic uint8_t *)(img + d->output_offset), memory_order_relaxed) != 0);
         } else {
+            uint64_t raw = 0;
             switch (d->value_size) {
-                case 1: v = Napi::Number::New(env, atomic_load_explicit((_Atomic int8_t *)(img + d->output_offset), memory_order_relaxed)); break;
-                case 2: v = Napi::Number::New(env, atomic_load_explicit((_Atomic int16_t *)(img + d->output_offset), memory_order_relaxed)); break;
-                case 4: v = Napi::Number::New(env, atomic_load_explicit((_Atomic int32_t *)(img + d->output_offset), memory_order_relaxed)); break;
-                case 8: v = Napi::Number::New(env, (double)atomic_load_explicit((_Atomic int64_t *)(img + d->output_offset), memory_order_relaxed)); break;
-                default: v = env.Null(); break;
+                case 1: raw = atomic_load_explicit((_Atomic uint8_t *)(img + d->output_offset), memory_order_relaxed); break;
+                case 2: raw = atomic_load_explicit((_Atomic uint16_t *)(img + d->output_offset), memory_order_relaxed); break;
+                case 4: raw = atomic_load_explicit((_Atomic uint32_t *)(img + d->output_offset), memory_order_relaxed); break;
+                case 8: raw = atomic_load_explicit((_Atomic uint64_t *)(img + d->output_offset), memory_order_relaxed); break;
+                default: break;
             }
+            v = Napi::Number::New(env, plc_decode_value(d, &raw));
         }
         result.Set(d->path, v);
     }
@@ -211,13 +214,8 @@ Napi::Value WriteVariables(const Napi::CallbackInfo &info) {
         Napi::Value val = obj.Get(name);
         uint64_t lo = 0, hi = 0;
 
-        if (d->type == PLC_TYPE_BOOL) {
-            lo = val.ToBoolean() ? 1 : 0;
-        } else if (d->value_size == 8) {
-            lo = (uint64_t)(int64_t)val.ToNumber().Int64Value();
-        } else {
-            lo = (uint64_t)(int32_t)val.ToNumber().Int32Value();
-        }
+        lo = plc_encode_value(d, d->type == PLC_TYPE_BOOL
+            ? (val.ToBoolean() ? 1 : 0) : val.ToNumber().DoubleValue());
 
         if (plc_shm_cmd_push(PLC_CMD_WRITE_VAR, idx, lo, hi) == 0) ++queued;
     }
@@ -253,13 +251,8 @@ Napi::Value SetForce(const Napi::CallbackInfo &info) {
 
     uint64_t lo = 0, hi = 0;
     if (enabled && info.Length() >= 3) {
-        if (d->type == PLC_TYPE_BOOL) {
-            lo = info[2].ToBoolean() ? 1 : 0;
-        } else if (d->value_size == 8) {
-            lo = (uint64_t)(int64_t)info[2].ToNumber().Int64Value();
-        } else {
-            lo = (uint64_t)(int32_t)info[2].ToNumber().Int32Value();
-        }
+        lo = plc_encode_value(d, d->type == PLC_TYPE_BOOL
+            ? (info[2].ToBoolean() ? 1 : 0) : info[2].ToNumber().DoubleValue());
     }
 
     plc_shm_force_set(idx, enabled ? 1 : 0, lo, hi);

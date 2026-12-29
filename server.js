@@ -424,7 +424,7 @@ function bindProgramToTask(srcDir, taskName, programName) {
 
 const startupSettings = readSystemSettings();
 PROJECTS_DIR = startupSettings.projectsRoot; LIBRARIES_DIR = startupSettings.libraryRoot; PORT = Number(startupSettings.httpPort || PORT);
-fs.mkdirSync(PROJECTS_DIR,{recursive:true}); fs.mkdirSync(LIBRARIES_DIR,{recursive:true});
+fs.mkdirSync(PROJECTS_DIR, { recursive: true }); fs.mkdirSync(LIBRARIES_DIR, { recursive: true });
 let activeProject = ensureDefaultProject();
 
 const engine = new SoftPlcEngine({
@@ -440,7 +440,7 @@ engine.forcedVars = new Map();
 function applyForcedVarsToBridge() {
     if (!engine.isRunning || !engine.plc) return;
     for (const [key, val] of (engine.forcedVars || new Map()).entries()) {
-        try { engine.plc.setForce(key, true, val); }
+        try { engine.setForce(key, val, true); }
         catch (err) { console.warn(`[Force] Не удалось восстановить Force для ${key}: ${err.message}`); }
     }
 }
@@ -511,7 +511,7 @@ const server = http.createServer(async (req, res) => {
         if (req.method === 'GET' && url.pathname === '/api/project/tree-layout') {
             const layoutPath = path.join(PROJECTS_DIR, activeProject, 'tree-layout.json');
             let layout = { folders: {}, assignments: {} };
-            try { if (fs.existsSync(layoutPath)) layout = JSON.parse(fs.readFileSync(layoutPath, 'utf8')); } catch (_) {}
+            try { if (fs.existsSync(layoutPath)) layout = JSON.parse(fs.readFileSync(layoutPath, 'utf8')); } catch (_) { }
             return sendJson(res, 200, { ok: true, layout });
         }
         if (req.method === 'POST' && url.pathname === '/api/project/tree-layout') {
@@ -606,7 +606,7 @@ const server = http.createServer(async (req, res) => {
             let requestedName = sanitizeProjectName(url.searchParams.get('name'));
             if (!requestedName) {
                 const manifestEntry = entries.find(e => e.entryName.endsWith('project.json'));
-                if (manifestEntry) { try { requestedName = sanitizeProjectName(JSON.parse(manifestEntry.getData().toString('utf8')).name); } catch (_) {} }
+                if (manifestEntry) { try { requestedName = sanitizeProjectName(JSON.parse(manifestEntry.getData().toString('utf8')).name); } catch (_) { } }
             }
             if (!requestedName) requestedName = `imported_${Date.now()}`;
             let finalName = requestedName, counter = 1;
@@ -711,9 +711,11 @@ const server = http.createServer(async (req, res) => {
             const saved = readTaskSettings(activeProject);
             const tasks = (structure.tasks || []).map(t => {
                 const extra = (saved.tasks || []).find(x => x.name.toLowerCase() === t.name.toLowerCase()) || {};
-                return { ...t, interval: extra.interval || parseTaskInterval(t.params), priority: extra.priority ?? parseTaskPriority(t.params),
+                return {
+                    ...t, interval: extra.interval || parseTaskInterval(t.params), priority: extra.priority ?? parseTaskPriority(t.params),
                     watchdogEnabled: Boolean(extra.watchdogEnabled), watchdogTime: extra.watchdogTime || 'T#100ms',
-                    watchdogSensitivity: extra.watchdogSensitivity || 1, type: extra.type || 'Cycle' };
+                    watchdogSensitivity: extra.watchdogSensitivity || 1, type: extra.type || 'Cycle'
+                };
             });
             const bindings = (structure.taskBindings && structure.taskBindings.length) ? structure.taskBindings : (saved.bindings || []);
             return sendJson(res, 200, { ok: true, tasks, bindings, programs: structure.programs || [] });
@@ -780,8 +782,8 @@ const server = http.createServer(async (req, res) => {
                     engine.setForce(key, value, true);
                     engine.forcedVars.set(key, value);
                 } else {
-                    if (engine.isRunning && engine.plc) engine.plc.setForce(key, false, 0);
                     engine.forcedVars.delete(key);
+                    if (engine.isRunning) engine.setForce(key, 0, false);
                 }
                 return sendJson(res, 200, { ok: true });
             } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
@@ -866,8 +868,8 @@ const server = http.createServer(async (req, res) => {
         }
         if (req.method === 'GET' && url.pathname === '/api/system-settings/diagnostics') {
             const st = readSystemSettings();
-            const check = (p, executable=false) => { try { const stat=fs.statSync(p); return { path:p, exists:true, isDirectory:stat.isDirectory(), executable:!executable || (process.platform==='win32' ? /\.(exe|bat|cmd)$/i.test(p) : fs.accessSync(p, fs.constants.X_OK) === undefined) }; } catch(e) { return { path:p, exists:false, executable:false, error:e.code||e.message }; } };
-            return sendJson(res, 200, { ok:true, diagnostics:{ tcc:check(st.tccPath,true), iec2c:check(st.iec2cPath,true), matiecLib:check(st.matiecLibPath), projectsRoot:check(st.projectsRoot), libraryRoot:check(st.libraryRoot), backupRoot:check(st.backupRoot), pluginRoot:check(st.pluginRoot) } });
+            const check = (p, executable = false) => { try { const stat = fs.statSync(p); return { path: p, exists: true, isDirectory: stat.isDirectory(), executable: !executable || (process.platform === 'win32' ? /\.(exe|bat|cmd)$/i.test(p) : fs.accessSync(p, fs.constants.X_OK) === undefined) }; } catch (e) { return { path: p, exists: false, executable: false, error: e.code || e.message }; } };
+            return sendJson(res, 200, { ok: true, diagnostics: { tcc: check(st.tccPath, true), iec2c: check(st.iec2cPath, true), matiecLib: check(st.matiecLibPath), projectsRoot: check(st.projectsRoot), libraryRoot: check(st.libraryRoot), backupRoot: check(st.backupRoot), pluginRoot: check(st.pluginRoot) } });
         }
         if (req.method === 'POST' && url.pathname === '/api/system-settings') {
             try {
@@ -888,7 +890,7 @@ const server = http.createServer(async (req, res) => {
         }
         if (req.method === 'GET' && url.pathname === '/api/library/user') {
             const dir = path.join(LIBRARIES_DIR, 'user'); fs.mkdirSync(dir, { recursive: true });
-            const items = fs.readdirSync(dir).filter(x => x.endsWith('.json')).map(file => { try { return JSON.parse(fs.readFileSync(path.join(dir,file),'utf8')); } catch (_) { return null; } }).filter(Boolean);
+            const items = fs.readdirSync(dir).filter(x => x.endsWith('.json')).map(file => { try { return JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')); } catch (_) { return null; } }).filter(Boolean);
             return sendJson(res, 200, { ok: true, items });
         }
         if (req.method === 'POST' && url.pathname === '/api/library/user') {
@@ -1082,7 +1084,11 @@ function buildWsPacket(client) {
 
 function broadcastState() {
     if (wss.clients.size === 0) return;
-    for (const client of wss.clients) if (client.readyState === 1) client.send(buildWsPacket(client));
+    for (const client of wss.clients) {
+        if (client.readyState !== 1) continue;
+        try { client.send(buildWsPacket(client)); }
+        catch (err) { console.warn(`[Telemetry] ${err.message}`); }
+    }
 }
 
 function applySystemIntervals(settings = readSystemSettings()) {
@@ -1105,11 +1111,11 @@ function applySystemIntervals(settings = readSystemSettings()) {
             zip.addLocalFolder(projectDir, activeProject);
             const stamp = new Date().toISOString().replace(/[:.]/g, '-');
             const target = path.join(settings.backupRoot || APP_PATHS.backups, `${activeProject}-${stamp}.zip`);
-            fs.mkdirSync(path.dirname(target), {recursive:true}); zip.writeZip(target);
-            const files = fs.readdirSync(settings.backupRoot).filter(x => x.startsWith(activeProject+'-') && x.endsWith('.zip')).sort().reverse();
-            for (const old of files.slice(Number(settings.backupRetention)||24)) fs.unlinkSync(path.join(settings.backupRoot, old));
+            fs.mkdirSync(path.dirname(target), { recursive: true }); zip.writeZip(target);
+            const files = fs.readdirSync(settings.backupRoot).filter(x => x.startsWith(activeProject + '-') && x.endsWith('.zip')).sort().reverse();
+            for (const old of files.slice(Number(settings.backupRetention) || 24)) fs.unlinkSync(path.join(settings.backupRoot, old));
         } catch (e) { console.warn('[Backup] Не удалось создать резервную копию:', e.message); }
-    }, Math.max(5, Number(settings.backupIntervalMinutes)||60) * 60000);
+    }, Math.max(5, Number(settings.backupIntervalMinutes) || 60) * 60000);
 }
 
 let activeFileLogSettings = null;
@@ -1118,14 +1124,14 @@ function configureFileLogging(settings = readSystemSettings()) {
     activeFileLogSettings = settings;
     if (fileLoggerInstalled) return;
     fileLoggerInstalled = true;
-    const levels = { error:0, warn:1, info:2, debug:3 };
-    for (const method of ['error','warn','log','info','debug']) {
+    const levels = { error: 0, warn: 1, info: 2, debug: 3 };
+    for (const method of ['error', 'warn', 'log', 'info', 'debug']) {
         const original = console[method].bind(console);
         console[method] = (...args) => {
             const level = method === 'log' ? 'info' : method;
             const cfg = activeFileLogSettings || settings;
             if ((levels[level] ?? 2) <= (levels[cfg.logLevel] ?? 2)) {
-                try { fs.mkdirSync(path.dirname(cfg.logFilePath), {recursive:true}); fs.appendFileSync(cfg.logFilePath, `[${new Date().toISOString()}] [${level.toUpperCase()}] ${args.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ')}\n`); } catch (_) {}
+                try { fs.mkdirSync(path.dirname(cfg.logFilePath), { recursive: true }); fs.appendFileSync(cfg.logFilePath, `[${new Date().toISOString()}] [${level.toUpperCase()}] ${args.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ')}\n`); } catch (_) { }
             }
             original(...args);
         };
@@ -1158,7 +1164,7 @@ function configureFileLogging(settings = readSystemSettings()) {
             if (process.platform === 'win32') { command = 'cmd.exe'; args = ['/c', 'start', '', url]; }
             else if (process.platform === 'darwin') { command = 'open'; args = [url]; }
             else { command = 'xdg-open'; args = [url]; }
-            execFile(command, args, { windowsHide: true }, () => {});
+            execFile(command, args, { windowsHide: true }, () => { });
         }
     });
 })();
@@ -1168,7 +1174,7 @@ async function shutdown(signal) {
     supervisor.stop();
     try { await pluginManager.stopAll(); } catch (err) { console.error('[PluginManager] Stop failed:', err.message); }
     try { if (engine.isRunning) engine.stop(); } catch (err) { console.error('[SoftPLC] Stop failed:', err.message); }
-    try { modbus.stop(); } catch (_) {}
+    try { modbus.stop(); } catch (_) { }
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(1), 5000).unref();
 }

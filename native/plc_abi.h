@@ -14,6 +14,11 @@ extern "C" {
 #define PLC_TYPE_BOOL 1U
 #define PLC_TYPE_TIME 2U
 
+/* How to interpret the bytes of a PLC_TYPE_RAW value. */
+#define PLC_KIND_SIGNED   0U
+#define PLC_KIND_UNSIGNED 1U
+#define PLC_KIND_FLOAT    2U
+
 #define PLC_SHM_MAGIC       0x534F4654U
 #define PLC_SHM_HEADER_SIZE 128U
 
@@ -31,7 +36,7 @@ typedef struct {
     uint32_t output_sec_offset;
     uint32_t output_nsec_offset;
     uint32_t input_offset;
-    uint32_t reserved0;
+    uint32_t value_kind;
     uint32_t reserved1;
 } PlcVariableDescriptor;
 

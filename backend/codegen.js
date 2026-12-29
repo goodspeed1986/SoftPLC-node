@@ -666,6 +666,13 @@ function parseVariablesCsv(csvPath, retainVarNames = new Set(), variableDeclarat
     };
 }
 
+// Must match PLC_KIND_* in native/plc_abi.h.
+function valueKind(iecType) {
+    const type = String(iecType || '').toUpperCase();
+    if (type === 'REAL' || type === 'LREAL') return 2;
+    return ['USINT', 'UINT', 'UDINT', 'ULINT', 'BYTE', 'WORD', 'DWORD'].includes(type) ? 1 : 0;
+}
+
 function generateCRuntime(meta, outputCPath, options = {}) {
     const outDir = path.dirname(outputCPath);
     const configHeader = options.configHeader || 'STD_CONF.h';
@@ -706,7 +713,7 @@ function generateCRuntime(meta, outputCPath, options = {}) {
 
         const escapedPath = String(field.fullPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 
-        return `    { "${escapedPath}", UINT64_C(0x${stableId}), ${valueExpr}, ${flagsExpr}, ${type}, ${field.size}U, ${field.output_offset}U, ${secOff}, ${nsecOff}, ${inOff}, 0U, 0U }`;
+        return `    { "${escapedPath}", UINT64_C(0x${stableId}), ${valueExpr}, ${flagsExpr}, ${type}, ${field.size}U, ${field.output_offset}U, ${secOff}, ${nsecOff}, ${inOff}, ${valueKind(field.iecType)}U, 0U }`;
     }).join(',\n');
 
     const globalInitLines = [];
